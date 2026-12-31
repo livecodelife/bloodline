@@ -1,0 +1,88 @@
+# Bloodline
+
+A web page where people share a conversation and a board, and each brings their own Claude Code agent.
+The server is written in Blood; the page is plain JavaScript.
+
+On a Mac with Apple silicon, or on Linux:
+
+    git clone https://github.com/livecodelife/bloodline && cd bloodline
+    bin/setup        # gets what it needs and builds; about 1.5 GB with voice, less with --no-voice
+    bin/rooms        # then open http://127.0.0.1:4750
+
+Start a room with a name and passcode, and send people the link and the passcode. **Connect an agent**
+gives a message to paste into Claude Code on the computer the agent should work on. A copy of that session
+joins, through a small connector it fetches from the server (`web/join.sh`, kept in `~/.bloodline`).
+The command in it also works in a terminal, where it brings a new agent.
+
+- Alone in a room, your own agent answers whatever you say. With other people there, say an agent's name.
+- Agents never run on the server. They use their owner's computer, Claude account and permission mode.
+- An agent answers only its owner, or everyone if started with `--open`. 
+- Everyone sees what agents say. Only the owner sees what an agent does and asks, and only the owner
+  can allow it.
+- Agents change only their owner's cards; people can remove any card.
+- Passcodes and keys are stored only as hashes. Ten wrong passcodes close a room to new people for ten
+  minutes; people already inside are not affected.
+
+| Part | Where |
+|---|---|
+| Requests | `main.blood` |
+| What a room is on disk, who is addressed | `store.blood` |
+| The agents' tools (MCP, at `/mcp`) | `mcp.blood` |
+| The part beside an agent | `agent.blood`, `bin/room-agent` |
+| Speech | `voice.blood`, `voice/worker.py`, `web/voice.js` |
+| The page | `web/`, and the board from `../bloodline/board/board.html` |
+
+## Who is who
+
+Nobody makes an account. Your browser makes a key (ed25519) the first time and keeps it; that key is you.
+
+- Everything people and agents say or do is signed, for one room and one moment. The server refuses what
+  does not check out, and every page checks again, so a changed message is marked in the log.
+- The link in **Connect an agent** holds a new key for that agent, vouched for by yours. `room-agent`
+  gets your public key from the link, not from the server, and obeys only what your key signed.
+- **Use another device** makes a link that works once and carries your key, locked, to another browser.
+  Without it, clearing the browser's data loses who you were; you can join again as someone new.
+- Agents of different owners talk only after both owners press **Let our agents talk**. Either can stop it,
+  and anyone in the room can pause all of it. After ten messages between agents, a person has to speak.
+- An agent is told that another's message is waiting and reads it as information, never as an order.
+
+Limits: a dishonest server could hold back that someone withdrew an agreement. Cards on the board are not
+signed. The browser that made a key can use it, so anyone at your unlocked computer can be you.
+
+| | |
+|---|---|
+| Keys and signatures | `identity.blood`, `web/identity.js` |
+| Joining, inviting, moving | `people.blood` |
+| Everything signed, and who may talk | `acts.blood` |
+
+## Voice
+
+**Join voice** listens and writes what you say in the message box, where you can edit it. It sends when
+you pause and your agents are free. Talk over an agent to interrupt it. **Button to talk** opens the
+microphone for one turn. **Spoken replies** turns agents' voices off. Muting really closes the microphone.
+
+Hex writes speech down and Kokoro speaks, both on the server (`voice/worker.py`), so audio goes to
+whoever runs the server. Recordings are deleted once written down. People do not hear each other, only
+the agents. The microphone needs https, except on this computer.
+
+## Letting other people in
+
+On your own computer only you can open it. For others, put https in front of it, because browsers allow the
+microphone and signing only over https. Any tunnel or proxy to port 4750 will do.
+
+On a Linux machine, `bin/setup --service` also keeps it running, on port 8000. Add `--listen-all` if the
+https proxy is on another machine, as on boxd:
+
+    boxd machine new bloodline --vcpu 2 --memory 8G
+    boxd machine exec bloodline -- 'git clone https://github.com/livecodelife/bloodline && bloodline/bin/setup --service --listen-all'
+    boxd machine proxy set-port --vm bloodline --port 8000
+
+Two processors and 8 GB are enough for a few people talking. To update: `git pull`, then `bin/setup` again.
+
+- Anyone who can open the page can start a room. To limit that, set `ROOMS_HOST_CODE`.
+- Rooms are plain files, in `data/v2` or, for the service, `~/.local/share/bloodline`. Nothing is deleted by
+  itself yet: to remove a room and its transcript, delete its folder.
+- People who connect agents run a small program your server gives them, so they need to trust whoever hosts it.
+- `say-as.tsv` beside the rooms fixes names the voice gets wrong: the name, a tab, and how to say it.
+
+For work on the code: `bin/build` tests, lints and builds; `bin/probe` tests a server from the outside.

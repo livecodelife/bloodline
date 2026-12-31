@@ -1,0 +1,30 @@
+#!/bin/bash
+# Run the room server on this computer: http://127.0.0.1:4750 (ROOMS_PORT changes the port).
+# ROOMS_LISTEN=all lets other computers connect; browsers then need https in front of it.
+# ROOMS_HOST_CODE=secret asks for that code when someone starts a room.
+# Voice needs Hex (ROOMS_HEX) and Kokoro (ROOMS_VOICE); without them rooms are typing only.
+HERE="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+umask 077
+if [ -d "$HERE/build/next" ] && [ -z "${ROOMS_BUILD:-}" ]; then          # a newer build is waiting
+  mkdir -p "$HERE/build/previous"
+  for f in rooms web worker.py; do rm -rf "$HERE/build/previous/$f"; [ ! -e "$HERE/build/$f" ] || mv "$HERE/build/$f" "$HERE/build/previous/$f"; mv "$HERE/build/next/$f" "$HERE/build/$f"; done
+  rmdir "$HERE/build/next"
+fi
+BUILD="${ROOMS_BUILD:-$HERE/build}"
+export ROOMS_WEB="$BUILD/web" ROOMS_DIR="${ROOMS_DIR:-$HERE/data/v2}" ROOMS_PORT="${ROOMS_PORT:-4750}"
+export ROOMS_VOICE="${ROOMS_VOICE:-$HOME/.local/share/bloodline-voice}" ROOMS_HEX="${ROOMS_HEX:-}"
+for H in /Applications/Hex.app/Contents/MacOS/hex "$HOME/.local/bin/hex"; do [ -n "$ROOMS_HEX" ] || [ ! -x "$H" ] || ROOMS_HEX="$H"; done
+mkdir -p "$ROOMS_DIR/voice"
+find "$ROOMS_DIR/voice" -type f \( -name 'hear-*' -o -name 'say-*' -o -name ready \) -delete
+W=0
+if [ -x "$ROOMS_HEX" ] && [ -x "$ROOMS_VOICE/.venv/bin/python" ]; then
+  # Started again if it stops. It ends by itself when this script does.
+  ( while kill -0 $$ 2>/dev/null; do "$ROOMS_VOICE/.venv/bin/python" -I "$BUILD/worker.py" "$ROOMS_DIR/voice" 2>>"$ROOMS_DIR/voice.log"; sleep $((W = W < 60 ? W * 2 + 1 : 60)); done ) &
+  VOICE=$!
+fi
+"$BUILD/rooms" serve &
+SERVER=$!
+trap 'kill $SERVER 2>/dev/null' INT TERM HUP
+echo "Rooms are at http://127.0.0.1:$ROOMS_PORT"
+wait $SERVER; wait $SERVER 2>/dev/null
+[ -z "${VOICE:-}" ] || { pkill -P "$VOICE" 2>/dev/null; kill "$VOICE" 2>/dev/null; }

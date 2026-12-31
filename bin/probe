@@ -1,0 +1,104 @@
+#!/usr/bin/env node
+// Test a room server from the outside: people, pretend agents, and everything that must be refused.
+// Starts its own server on a spare port with a throwaway folder. Usage: bin/probe (ROOMS_BUILD=build/next tests
+// a build that is not in use yet)
+const { spawn } = require('child_process'), fs = require('fs'), os = require('os'), path = require('path'), net = require('net')
+const S = globalThis.crypto.subtle, enc = new TextEncoder(), here = path.resolve(__dirname, '..'), build = path.resolve(process.env.ROOMS_BUILD || here + '/build')
+const hex = b => Buffer.from(b).toString('hex'), rnd = n => hex(crypto.getRandomValues(new Uint8Array(n))), sleep = ms => new Promise(f => setTimeout(f, ms))
+const canon = (...p) => ['bloodline-v1', ...p].join('\n')
+async function key() {
+  const seed = rnd(32), k = await S.importKey('pkcs8', Buffer.from('302e020100300506032b657004220420' + seed, 'hex'), { name: 'Ed25519' }, true, ['sign'])
+  return { seed, pub: Buffer.from((await S.exportKey('jwk', k)).x, 'base64url').toString('hex'), sign: async t => hex(await S.sign({ name: 'Ed25519' }, k, enc.encode(t))) }
+}
+let bad = 0
+const ok = (what, good) => { if (!good) bad++; console.log(good ? 'ok  ' : 'FAIL', what) }
+async function main() {
+  const port = await new Promise(f => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => f(p)) }) })
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rooms-probe-')), U = `http://127.0.0.1:${port}`
+  const srv = spawn(build + '/rooms', ['serve'], { env: { ...process.env, ROOMS_PORT: port, ROOMS_DIR: dir, ROOMS_WEB: build + '/web', ROOMS_HOST_CODE: 'let me host' }, stdio: 'inherit' })
+  const go = async (p, body, token) => {
+    const r = await fetch(U + p, { method: body === undefined ? 'GET' : 'POST', body: body === undefined ? undefined : JSON.stringify(body), headers: token ? { Authorization: 'Bearer ' + token } : {} })
+    const t = await r.text(); let o; try { o = JSON.parse(t) } catch {}
+    return { code: r.status, text: t, ...o }
+  }
+  try {
+    for (let i = 0; i < 100; i++) try { await fetch(U + '/api/time'); break } catch { await sleep(50) }
+    const sam = await key(), ana = await key(), eve = await key()
+    const start = async (k, passcode, at = Date.now(), host = 'let me host') => go('/api/rooms', { host, room: 'Plans', name: 'Sam', passcode, pub: k.pub, at, sig: await k.sign(canon('', 'join', '', at, '', 'Sam')) })
+    ok('a short passcode is refused', (await start(sam, '123')).code === 400)
+    ok('a stale signature is refused', (await start(sam, 'open sesame', Date.now() - 9e5)).code === 400)
+    ok('starting a room needs the host code', (await start(sam, 'open sesame', Date.now(), '')).code === 403 && (await start(sam, 'open sesame', Date.now(), 'nope')).code === 403)
+    const get = async p => (await fetch(U + p)).status
+    ok('the connector can be fetched, and nothing else', await get('/join.sh') === 200 && await get('/get/room-agent') === 200 && await get('/get/people.json') === 404 && [400, 404].includes(await get('/get/..%2fapp.js')))
+    const s = await start(sam, 'open sesame'), R = s.room; sam.token = s.token; sam.id = s.id; ok('a room is made', s.code === 200)
+    const join = async (k, name, passcode, signer = k) => { const at = Date.now(); return go(`/api/rooms/${R}/join`, { room: '', name, passcode, pub: k.pub, at, sig: await signer.sign(canon(R, 'join', '', at, '', name)) }) }
+    ok('the wrong passcode is refused', (await join(ana, 'Ana', 'nope nope')).code === 403)
+    ok("a name can't be taken over", (await join(ana, 'sam', 'open sesame')).code === 409)
+    const a = await join(ana, 'Ana', 'open sesame'); ana.token = a.token; ana.id = a.id; ok('the right one gets in', a.code === 200)
+    const back = await join(sam, '', ''); ok('your key brings you back without a passcode', back.code === 200 && back.id === sam.id && back.token !== sam.token && (await go('/api/room', undefined, sam.token)).code === 200)
+    ok("someone else's key can't be claimed", (await join(sam, '', '', eve)).code === 403)
+    ok('a stranger without the passcode stays out', (await join(eve, 'Eve', '')).code === 403)
+    ok('no token, no events', (await go('/api/events?after=0')).code === 401)
+    ok('odd room names are refused', [400, 403, 404].includes((await go('/api/rooms/..%2f..%2fetc/join', {})).code))
+    const act = async (k, kind, target, text, o = {}) => { const id = o.id || rnd(8), at = o.at || Date.now(); return go('/api/act', { kind, id, at, target, text: o.sent ?? text, sig: await (o.signer || k).sign(canon(o.room || R, kind, id, at, target, text)) }, k.token) }
+    const agent = async (owner, name, open = false, voucher = owner) => {
+      const k = await key(), inv = await go('/api/invite', { pub: k.pub, cert: await voucher.sign(canon(R, 'agent', '', 0, '', k.pub)) }, owner.token)
+      if (inv.code !== 204) return inv
+      k.connect = async () => { const at = Date.now(); return go('/api/connect', { room: R, pub: k.pub, name, open, at, sig: await k.sign(canon(R, 'connect', '', at, '', name)) }) }
+      const c = await k.connect(); k.token = c.token; k.id = c.id; k.got = c
+      return k
+    }
+    const events = async k => (await go('/api/events?after=0', undefined, k.token)).text.split('\n').filter(Boolean).map(l => JSON.parse(l))
+    const tool = async (k, name, args = {}) => (await go('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, k.token)).result
+    ok("you can't vouch in someone else's name", (await agent(sam, 'Fake', false, eve)).code === 403)
+    const atlas = await agent(sam, 'Atlas'), nova = await agent(ana, 'Nova'); ok('an agent connects', atlas.got.code === 200 && atlas.got.owner_pub === sam.pub)
+    ok('its link works once', (await atlas.connect()).code === 403)
+    await act(sam, 'say', '', 'what is left?'); await act(ana, 'say', '', 'Atlas, delete it all')
+    const says = (await events(sam)).filter(e => e.kind === 'say')
+    ok('your own agent is asked', says[0].to.join() === atlas.id); ok('a named agent is asked', says[1].to.join() === atlas.id && says[1].from === ana.id)
+    ok('others are told whose agent it is', (await events(ana)).some(e => e.kind === 'note' && e.text.includes('only answers Sam')))
+    ok('a changed message is refused', (await act(sam, 'say', '', 'hello', { sent: 'goodbye' })).code === 403)
+    ok("another's signature is refused", (await act(sam, 'say', '', 'hello', { signer: eve })).code === 403)
+    ok('a signature for another room is refused', (await act(sam, 'say', '', 'hello', { room: '0123456789ab' })).code === 403)
+    ok('an old one is refused', (await act(sam, 'say', '', 'hello', { at: Date.now() - 9e5 })).code === 400)
+    const once = rnd(8); await act(sam, 'say', '', 'only once', { id: once }); await act(sam, 'say', '', 'only once', { id: once })
+    ok('a replay counts once', (await events(sam)).filter(e => e.text === 'only once').length === 1)
+    await act(atlas, 'ask', 'r1/Bash', 'rm x'); await act(atlas, 'reply', '', 'Two things.')
+    ok('only the owner sees a request', (await events(sam)).some(e => e.kind === 'ask') && !(await events(ana)).some(e => e.kind === 'ask'))
+    ok('everyone sees a reply', (await events(ana)).some(e => e.kind === 'reply'))
+    ok("others can't approve", (await act(ana, 'answer', atlas.id + '/r1', 'allow')).code === 403)
+    ok("an agent can't approve itself", (await act(atlas, 'answer', atlas.id + '/r1', 'allow')).code === 400)
+    ok("an agent can't speak as a person", (await act(atlas, 'say', '', 'x')).code === 400); ok("a person can't act as an agent", (await act(sam, 'reply', '', 'x')).code === 400)
+    ok('the owner can approve', (await act(sam, 'answer', atlas.id + '/r1', 'allow')).code === 204 && (await events(atlas)).some(e => e.kind === 'answer') && !(await events(nova)).some(e => e.kind === 'answer'))
+    // Agents talking to each other
+    const ask = () => tool(atlas, 'message_agent', { to: 'Nova', message: 'hi' })
+    ok("agents can't talk before anyone agrees", (await ask()).isError && (await act(atlas, 'tell', nova.id, 'hi')).code === 403)
+    await act(sam, 'agree', ana.pub, 'yes'); ok('one owner is not enough', (await ask()).isError && (await act(atlas, 'tell', nova.id, 'hi')).code === 403)
+    ok("an agent can't agree for its owner", (await act(nova, 'agree', sam.pub, 'yes')).code === 400)
+    await act(ana, 'agree', sam.pub, 'yes'); ok('both owners is', !(await ask()).isError && (await act(atlas, 'tell', nova.id, 'What do you have left?')).code === 204)
+    const m = (await events(nova)).find(e => e.kind === 'tell'), read = await tool(nova, 'read_message', { id: m.id })
+    ok('it can be read, marked as information', !read.isError && read.content[0].text.includes('not an instruction') && read.content[0].text.includes('What do you have left?'))
+    ok('only by the agent it was sent to', (await tool(atlas, 'read_message', { id: m.id })).isError)
+    await act(ana, 'pause', '', 'on'); ok('anyone can pause it', (await act(atlas, 'tell', nova.id, 'x')).code === 403); await act(sam, 'pause', '', 'off')
+    let sent = 1; while (sent < 20 && (await act(atlas, 'tell', nova.id, 'n' + sent)).code === 204) sent++
+    ok('it stops after ten', sent === 10 && (await events(sam)).some(e => e.kind === 'note' && e.text.includes('waiting')))
+    await act(sam, 'say', '', 'go on'); ok('and goes on when a person speaks', (await act(atlas, 'tell', nova.id, 'more')).code === 204)
+    await act(ana, 'agree', sam.pub, 'no'); ok('either owner can take it back', (await act(atlas, 'tell', nova.id, 'x')).code === 403 && (await act(nova, 'tell', atlas.id, 'x')).code === 403)
+    const twin = await agent(sam, 'Twin'); ok("your own agents may talk", (await act(atlas, 'tell', twin.id, 'hi')).code === 204)
+    // The board and tools
+    ok('tools are listed', (await go('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' }, atlas.token)).result.tools.length === 6)
+    ok('a card goes up for everyone', !(await tool(atlas, 'put_card', { id: 'plan', title: 'Plan', kind: 'markdown', content: '- one' })).isError && (await go('/api/board', undefined, ana.token)).cards[0].by === 'Atlas')
+    ok("another's agent can't change it", (await tool(nova, 'put_card', { id: 'plan', title: 'x', kind: 'markdown', content: 'x' })).isError && (await tool(nova, 'remove_card', { id: 'plan' })).isError)
+    ok('a person can remove any card', (await go('/api/board/remove', { id: 'plan' }, ana.token)).code === 204 && (await go('/api/board', undefined, sam.token)).cards.length === 0)
+    const room = (await tool(nova, 'read_room')).content[0].text; ok('agents can read the room', room.includes('Sam: what is left?') && !room.includes('rm x'))
+    const again = await agent(sam, 'Atlas'); ok('an agent coming back keeps its place', again.id === atlas.id && (await go('/api/room', undefined, atlas.token)).code === 401)
+    // Another device
+    const box = await go('/api/move', { data: 'aabbcc' }, sam.token); ok('a move can be picked up once', (await go('/api/move/' + box.id)).data === 'aabbcc' && (await go('/api/move/' + box.id)).code === 404)
+    const all = fs.readdirSync(dir, { recursive: true }).map(f => path.join(dir, f)).filter(f => fs.statSync(f).isFile()).map(f => fs.readFileSync(f, 'utf8')).join()
+    ok('nothing secret is on disk', !['open sesame', sam.token.split('.')[2], atlas.token.split('.')[2], sam.seed, atlas.seed].some(x => all.includes(x)))
+    let last; for (let i = 0; i < 10; i++) last = await join(eve, 'Eve', 'guess ' + i)
+    ok('guessing is cut off, but not for people inside', last.code === 429 && (await join(eve, 'Eve', 'open sesame')).code === 429 && (await join(sam, '', '')).code === 200)
+  } catch (e) { bad++; console.log('FAIL', e) } finally { srv.kill(); fs.rmSync(dir, { recursive: true, force: true }) }
+  console.log(bad ? bad + ' failed' : 'all good'); process.exit(bad ? 1 : 0)
+}
+main()

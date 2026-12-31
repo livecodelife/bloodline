@@ -1,0 +1,110 @@
+<!doctype html>
+<!-- The board: cards an agent puts beside the call. The same page is meant for the Mac window and a web
+     app. Whoever hosts it calls `board.set({cards: [{id, title, kind, content}]})` and listens for
+     `board.onremove(id)` and `board.onhide()`. Cards are untrusted: each runs in its own sandboxed frame with no network. -->
+<html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; frame-src 'none'; form-action 'none'; base-uri 'none'">
+<style>
+  :root { color-scheme: dark; --bg:#19191b; --card:#111113; --line:#2b2b2f; --text:#f2f2f3; --muted:#9b9ba1; }
+  * { box-sizing: border-box }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:14px/1.45 -apple-system, system-ui, sans-serif }
+  body { overflow-y:auto; padding:16px; border-left:1px solid var(--line) }
+  header { display:flex; justify-content:space-between; align-items:center; margin:10px 2px 14px; color:var(--muted); font-weight:600; font-size:12px }
+  button { font:inherit; color:var(--muted); background:none; border:0; padding:4px 8px; border-radius:6px; cursor:pointer }
+  button:hover, button:focus-visible { color:var(--text); background:var(--line); outline:none }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; margin-bottom:12px; overflow:hidden }
+  .card h2 { display:flex; justify-content:space-between; align-items:center; margin:0; padding:8px 8px 0 14px; font-size:13px; font-weight:600 }
+  iframe { display:block; width:100%; height:40px; border:0 }
+  #empty { color:var(--muted); padding:24px 8px; text-align:center }
+</style></head><body>
+<header><span>Board</span><span><button id="clear" hidden>Clear all</button><button id="hide" aria-label="Hide board" title="Hide board"><svg width="16" height="13" viewBox="0 0 16 13" fill="none" stroke="currentColor" stroke-width="1.4" style="vertical-align:-2px"><rect x=".7" y=".7" width="14.6" height="11.6" rx="2.4"/><path d="M10.2 1v11"/></svg></button></span></header>
+<main id="cards"></main><p id="empty">Nothing here yet. Ask the agent to put something on the board.</p>
+<script>
+(() => {
+  const POLICY = document.querySelector('meta[http-equiv]').content
+  const STYLE = `:root{color-scheme:dark}*{box-sizing:border-box}html,body{margin:0;background:transparent;color:#f2f2f3;font:14px/1.5 -apple-system,system-ui,sans-serif}
+    body{padding:10px 14px 14px;overflow-wrap:anywhere}h1,h2,h3{line-height:1.25;margin:.6em 0 .35em;font-size:1.05em}h1{font-size:1.25em}p,ul,ol,pre,table,blockquote{margin:.5em 0}ul,ol{padding-left:1.3em}
+    a{color:#8fb0f0}code{font:12px ui-monospace,monospace;background:#232327;padding:1px 4px;border-radius:4px}pre{background:#232327;padding:10px;border-radius:8px;overflow-x:auto}pre code{padding:0;background:none}
+    table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid #2b2b2f;padding:5px 8px 5px 0;text-align:left}th{color:#9b9ba1;font-weight:600}blockquote{border-left:3px solid #3a3a40;padding-left:10px;color:#b9b9bf}img,svg,canvas{max-width:100%}`
+  // Tells the page how tall the card is. An error in a card shows up in the card.
+  const SIZER = `addEventListener('error',e=>{const p=document.createElement('p');p.style.color='#f0806a';p.textContent=e.message;document.body.append(p)});
+    addEventListener('DOMContentLoaded',()=>{const tell=()=>parent.postMessage({height:Math.ceil(document.body.getBoundingClientRect().height)},'*');new ResizeObserver(tell).observe(document.body);tell()})`
+
+  const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))
+  const inline = s => {
+    const code = []
+    s = esc(s).replace(/`([^`]+)`/g, (_, c) => `\u0001${code.push(c) - 1}\u0001`)
+    s = s.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/(^|[^*\w])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
+      .replace(/~~(.+?)~~/g, '<s>$1</s>').replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<a title="$2">$1</a>')
+    return s.replace(/\u0001(\d+)\u0001/g, (_, i) => `<code>${code[i]}</code>`)
+  }
+  const markdown = text => {
+    const lines = text.replace(/\r/g, '').split('\n'), out = []
+    const item = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/, cells = l => l.trim().replace(/^\||\|$/g, '').split('|').map(c => inline(c.trim()))
+    for (let i = 0; i < lines.length;) {
+      const l = lines[i]; let m
+      if (!l.trim()) { i++; continue }
+      if (/^\s*```/.test(l)) { const b = []; i++; while (i < lines.length && !/^\s*```/.test(lines[i])) b.push(lines[i++]); i++; out.push(`<pre><code>${esc(b.join('\n'))}</code></pre>`); continue }
+      if ((m = l.match(/^(#{1,6})\s+(.*)$/))) { const n = Math.min(m[1].length, 3); out.push(`<h${n}>${inline(m[2])}</h${n}>`); i++; continue }
+      if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out.push('<hr>'); i++; continue }
+      if (/^\s*>/.test(l)) { const b = []; while (i < lines.length && /^\s*>/.test(lines[i])) b.push(inline(lines[i++].replace(/^\s*>\s?/, ''))); out.push(`<blockquote>${b.join('<br>')}</blockquote>`); continue }
+      if (l.includes('|') && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(lines[i + 1] || '')) {
+        const head = cells(l), rows = []; i += 2
+        while (i < lines.length && lines[i].includes('|')) rows.push(cells(lines[i++]))
+        out.push(`<table><tr>${head.map(c => `<th>${c}</th>`).join('')}</tr>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</table>`); continue
+      }
+      if (item.test(l)) {
+        const stack = []; let html = ''
+        while (i < lines.length && (m = lines[i].match(item))) {
+          const depth = m[1].length, tag = /\d/.test(m[2]) ? 'ol' : 'ul'
+          while (stack.length && depth < stack[stack.length - 1].depth) html += `</li></${stack.pop().tag}>`
+          if (!stack.length || depth > stack[stack.length - 1].depth) { stack.push({depth, tag}); html += `<${tag}><li>` } else html += '</li><li>'
+          html += inline(m[3]).replace(/^\[( |x|X)\]\s/, (_, x) => x === ' ' ? '☐ ' : '☑ '); i++
+        }
+        while (stack.length) html += `</li></${stack.pop().tag}>`
+        out.push(html); continue
+      }
+      const p = []; while (i < lines.length && lines[i].trim() && !/^\s*(```|#{1,6}\s|>)/.test(lines[i]) && !item.test(lines[i])) p.push(inline(lines[i++]))
+      if (!p.length) p.push(inline(lines[i++]))
+      out.push(`<p>${p.join('<br>')}</p>`)
+    }
+    return out.join('')
+  }
+  const frame = c => {
+    const body = c.kind === 'markdown' ? markdown(c.content)
+      : c.kind === 'javascript' ? `<div id="root"></div><script>const root=document.getElementById('root');\n{\n${c.content.replace(/<\/(script)/gi, '<\\/$1')}\n}\n<\/script>`
+      : c.content
+    return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${POLICY}"><style>${STYLE}</style><script>${SIZER}<\/script><body>${body}`
+  }
+
+  const shown = new Map(), box = document.getElementById('cards')
+  const board = window.board = {
+    onremove: id => window.webkit?.messageHandlers?.board?.postMessage(id),
+    onhide: () => window.webkit?.messageHandlers?.board?.postMessage(null),
+    set({cards}) {
+      const want = new Set(cards.map(c => c.id))
+      for (const [id, s] of shown) if (!want.has(id)) { s.el.remove(); shown.delete(id) }
+      cards.forEach((c, i) => {
+        let s = shown.get(c.id); const now = JSON.stringify([c.kind, c.content])
+        if (!s) {
+          const el = document.createElement('section'); el.className = 'card'
+          const h = document.createElement('h2'), name = document.createElement('span'), x = document.createElement('button'), f = document.createElement('iframe')
+          x.textContent = '×'; x.onclick = () => board.onremove(c.id)
+          f.setAttribute('sandbox', 'allow-scripts')
+          h.append(name, x); el.append(h, f); s = {el, name, x, f}; shown.set(c.id, s)
+        }
+        s.name.textContent = c.title; s.x.setAttribute('aria-label', `Remove ${c.title}`); s.f.title = c.title
+        if (box.children[i] !== s.el) box.insertBefore(s.el, box.children[i] || null)
+        if (s.now !== now) { s.now = now; s.f.srcdoc = frame(c) }     // cards that did not change keep running
+      })
+      document.getElementById('empty').hidden = document.getElementById('clear').hidden = false
+      document.getElementById(cards.length ? 'empty' : 'clear').hidden = true
+    },
+  }
+  document.getElementById('hide').onclick = () => board.onhide()
+  document.getElementById('clear').onclick = () => board.onremove('')
+  addEventListener('message', e => {
+    for (const s of shown.values()) if (s.f.contentWindow === e.source && e.data?.height > 0) s.f.style.height = Math.min(e.data.height, 2000) + 'px'
+  })
+})()
+</script></body></html>

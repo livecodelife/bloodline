@@ -1,0 +1,224 @@
+/// Bloodline: a web page where people talk and share a board, and each brings their own agent.
+///
+///   rooms serve                       the server
+///   rooms connect LINK NAME DIR [open]  used by bin/room-agent on an agent's own computer
+///   rooms bridge DIR
+///
+/// The server never runs an agent. Agents run on their owners' computers and reach the room over HTTP.
+namespace rooms
+
+@derive(std.Json)
+struct Target { id: str }
+@derive(std.Json)
+struct Shown { id: str, name: str, agent: bool, owner: str, open: bool, here: bool, keys: Vec<Vouched> }
+@derive(std.Json)
+struct About { name: str, me: str, now: i64, voice: bool, paused: bool, members: Vec<Shown>, agreements: Vec<Agreement> }
+@derive(Copy, std.Json)
+struct Now { now: i64, host_code: bool }
+@derive(std.Json)
+struct Data { data: str }
+@derive(std.Json)
+struct Problem { error: str }
+
+fn no(status: u16, why: str) -> http.Response { http.Response.json(status, Problem { error: why.clone() }) }
+
+struct Caller { room: str, who: Member }
+
+/// `room.member.secret`, sent as a bearer token.
+fn caller(req: http.Request) -> Option<Caller> needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let token = req.bearer() ?? ""
+    let parts: Vec<str> = Vec.new()
+    for p in token.split(".") { parts.push(p.clone()) }
+    if parts.len() != 3 || !id_ok(parts[0]) || parts[2].len() != 48 { return .None }
+    let key = hashed(parts[2])
+    let all = members(parts[0])?
+    for m in move all.all {
+        if m.id != parts[1] { continue }
+        let good = false
+        for t in m.tokens { if same(t, key) { good = true } }
+        if good { return .Some(Caller { room: parts[0].clone(), who: move m }) }
+    }
+    .None
+}
+
+/// Remember that `who` is still connected, without writing on every request.
+fn seen(c: Caller) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let path = at(c.room, "seen-${c.who.id}")
+    if !fresh(path, 5_000) { std.sys.Fs.write_atomic(path, std.bytes.of_str("")) ?? () }
+}
+
+fn fresh(path: str, within_ms: i64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let s = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    now_ms() - s.modified.ns / 1_000_000 < within_ms
+}
+
+fn about(c: Caller) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let r = match load<Room>(c.room, "room.json")? { .Some(r) => r, .None => return no(404, "This room is gone.") }
+    let out: Vec<Shown> = Vec.new()
+    for m in members(c.room)?.all {
+        out.push(Shown { id: m.id.clone(), name: m.name.clone(), agent: m.agent, owner: m.owner.clone(), open: m.open, here: fresh(at(c.room, "seen-${m.id}"), 15_000), keys: m.keys.clone() })
+    }
+    http.Response.json(200, About { name: r.name.clone(), me: c.who.id.clone(), now: now_ms(), voice: can_speak(), paused: paused(c.room)?, members: out, agreements: agreements(c.room)?.all })
+}
+
+fn drop_card(c: Caller, id: str) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let left = Board { cards: Vec.new() }
+    let now = board(c.room)?
+    for k in move now.cards { if !id.is_empty() && k.id != id { left.cards.push(move k) } }
+    save(c.room, "board.json", left)?
+    record(c.room, event("board", c.who, ""))?
+    http.Response.no_content()
+}
+
+fn page(name: str, content_type: str, policy: str) -> http.Response needs { std.sys.Env, std.sys.Fs } {
+    let bytes = std.sys.Fs.read(std.path.join(std.sys.Env.var("ROOMS_WEB") ?? "web", name)) catch { std.sys.IoError { .. } => return http.Response.status(404) }
+    http.Response.bytes(200, move bytes).with_content_type(content_type)
+        .with_header("Cache-Control", "no-store").with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Referrer-Policy", "no-referrer").with_header("Content-Security-Policy", policy)
+}
+
+/// What `join.sh` fetches: the connector for each kind of computer.
+fn download(name: str) -> http.Response needs { std.sys.Env, std.sys.Fs } {
+    match name {
+        "room-agent" | "rooms-macos-arm64" | "rooms-linux-x86_64" | "rooms-linux-arm64" => page("get/${name}", "application/octet-stream", PAGE)
+        _ => http.Response.status(404)
+    }
+}
+
+/// Whether anyone but the caller, other than agents, has the room open.
+fn company(c: Caller, all: Members) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    for m in all.all { if !m.agent && m.id != c.who.id && fresh(at(c.room, "seen-${m.id}"), 15_000) { return true } }
+    false
+}
+
+fn after_of(query: str) -> u64 {
+    if !query.starts_with("after=") { return 0 }
+    std.num.parse_u64(query.replace("after=", "")) ?? 0
+}
+
+fn api(mut req: http.Request) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, http.Answered } {
+    match req.route_id {
+        9 => return http.Response.json(200, Now { now: now_ms(), host_code: !host_code().is_empty() }).with_header("Cache-Control", "no-store"),
+        10 => { let b = req.json<Join>()?; return start_room(b, tidy(b.room, 60))? }
+        11 => return join(req.param(0) ?? "", req.json<Join>()?)?,
+        12 => return connect(req.json<Connect>()?)?,
+        13 => return take_box(req.param(0) ?? "")?,
+        _ => {}
+    }
+    let c = match caller(req)? { .Some(c) => c, .None => return no(401, "Join the room first.") }
+    match req.route_id {
+        20 => { seen(c); return about(c)? }
+        21 => {
+            seen(c)
+            let p = events_for(c.room, c.who.id, after_of(std.text.from_utf8_lossy(req.query())))?
+            return http.Response.text(200, p.lines.clone()).with_header("X-Next", "${p.next}").with_header("Cache-Control", "no-store")
+        }
+        30 => return act(c, req.json<Act>()?)?,
+        22 => return http.Response.json(200, board(c.room)?).with_header("Cache-Control", "no-store"),
+        _ => {}
+    }
+    if c.who.agent {
+        return match req.route_id {
+            31 => mcp(c, req.body_bytes())?,
+            _ => no(403, "Agents cannot do that."),
+        }
+    }
+    match req.route_id {
+        32 => hear(c, req.body_bytes())?
+        33 => heard(c, req.param(0) ?? "")?
+        34 => speak(c, req.json<Speak>()?)?
+        35 => sound(req.param(0) ?? "")?
+        26 => drop_card(c, req.json<Target>()?.id)?
+        27 => invite(c, req.json<Vouched>()?)?
+        28 => put_box(req.json<Data>()?.data)?
+        _ => no(403, "Only agents can do that.")
+    }
+}
+
+const PAGE: str = "default-src 'self'; img-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+
+layer Server: http.App needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 1)?
+        b.add(.Get, "/r/{room}", 5)?
+        b.add(.Get, "/app.js", 2)?
+        b.add(.Get, "/style.css", 3)?
+        b.add(.Get, "/board.html", 4)?
+        b.add(.Post, "/api/rooms", 10)?
+        b.add(.Post, "/api/rooms/{room}/join", 11)?
+        b.add(.Post, "/api/connect", 12)?
+        b.add(.Get, "/api/room", 20)?
+        b.add(.Get, "/api/events", 21)?
+        b.add(.Get, "/api/board", 22)?
+        b.add(.Get, "/api/time", 9)?
+        b.add(.Get, "/api/move/{id}", 13)?
+        b.add(.Post, "/api/move", 28)?
+        b.add(.Get, "/move", 8)?
+        b.add(.Get, "/identity.js", 23)?
+        b.add(.Post, "/api/board/remove", 26)?
+        b.add(.Post, "/api/invite", 27)?
+        b.add(.Post, "/api/act", 30)?
+        b.add(.Post, "/mcp", 31)?
+        b.add(.Post, "/api/hear", 32)?
+        b.add(.Get, "/api/heard/{id}", 33)?
+        b.add(.Post, "/api/speak", 34)?
+        b.add(.Get, "/api/sound/{id}", 35)?
+        b.add(.Get, "/voice.js", 6)?
+        b.add(.Get, "/mic.js", 7)?
+        b.add(.Get, "/join.sh", 14)?
+        b.add(.Get, "/get/{file}", 15)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        match req.route_id {
+            23 => return page("identity.js", "text/javascript; charset=utf-8", PAGE),
+            1 | 5 | 8 => return page("index.html", "text/html; charset=utf-8", PAGE),
+            2 => return page("app.js", "text/javascript; charset=utf-8", PAGE),
+            6 => return page("voice.js", "text/javascript; charset=utf-8", PAGE),
+            14 => return page("join.sh", "text/x-shellscript; charset=utf-8", PAGE),
+            15 => return download(req.param(0) ?? ""),
+            7 => return page("mic.js", "text/javascript; charset=utf-8", PAGE),
+            3 => return page("style.css", "text/css; charset=utf-8", PAGE),
+            // The board's page carries its own, stricter policy.
+            4 => return page("board.html", "text/html; charset=utf-8", "frame-ancestors 'self'"),
+            _ => {}
+        }
+        try { api(mut req)? } catch {
+            std.sys.IoError { .. } => no(500, "The server could not save that."),
+            http.Answered { .. } => no(400, "That request does not make sense."),
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args: Vec<str> = Vec.new()
+        for i in 0..6 { args.push(std.sys.Env.arg(i) ?? "") }
+        match args[0] {
+            "serve" => {
+                let port = std.num.parse_u64(std.sys.Env.var("ROOMS_PORT") ?? "4750") catch { std.Malformed { .. } => return 2, std.Overflow { .. } => return 2 }
+                // Only this computer can connect, unless a proxy on another one needs to.
+                let addr: u32 = if std.sys.Env.var("ROOMS_LISTEN") == .Some("all") { 0 } else { http.LOOPBACK }
+                provide { Server } {
+                    http.serve_with(port.to_u16(), http.ServeOptions { addr: addr, config: http.Config { max_body: 2_400_000 } }, { _ => .Continue }) catch {
+                        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Could not start on port ${port}. Is it already in use?"); return 1 },
+                        http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. } | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. } | http.RouteConflict.BacktrackLimitExceeded { .. } => { std.sys.Stdio.eprintln("The server has two routes that clash."); return 1 },
+                    }
+                }
+                0
+            }
+            "connect" => provide { http.DnsLookup, http.ClientFetch(plain_if(is_local(args[1]))) } { connect_agent(args[1], args[2], args[3], args[4] == "open") }
+            "bridge" => {
+                let l = match link_in(args[1]) { .Some(l) => l, .None => return 2 }
+                provide { http.DnsLookup, http.ClientFetch(plain_if(is_local(l.url))) } { bridge(args[1], l) }
+            }
+            _ => { std.sys.Stdio.eprintln("usage: rooms serve | connect LINK NAME DIR [open] | bridge DIR"); 2 }
+        }
+    }
+}
+
+test "the read position comes from the query" {
+    assert after_of("after=120") == 120
+    assert after_of("after=x") == 0
+}

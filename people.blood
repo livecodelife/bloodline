@@ -1,0 +1,186 @@
+/// Coming into a room: people by passcode the first time and by key after that, agents by a link from
+/// their owner.
+namespace rooms
+
+/// `sig` is over `canon(room, "join", "", at, "", name)`; the room is empty when starting a new one.
+@derive(std.Json)
+struct Join { room: str, name: str, passcode: str, pub: str, at: i64, sig: str, host: str = "" }
+@derive(std.Json)
+struct Entered { room: str, name: str, id: str, token: str }
+/// An agent's public key and its owner's signature over it. The secret half is only in the owner's link.
+@derive(std.Json)
+struct Vouched { pub: str, cert: str }
+/// `sig` is the agent's own, over `canon(room, "connect", "", at, "", name)`.
+@derive(std.Json)
+struct Connect { room: str, pub: str, name: str, open: bool, at: i64, sig: str }
+@derive(std.Json)
+struct Connected { room: str, id: str, token: str, owner: str, owner_pub: str, owner_name: str, room_name: str, after: u64 }
+
+const CLOCK: str = "This computer's clock is off by more than five minutes. Set it, then try again."
+const MOST_DEVICES: u64 = 8
+
+fn taken(all: Members, name: str) -> bool {
+    for m in all.all { if m.name.lower() == name.lower() { return true } }
+    false
+}
+
+/// A new token for member `i`; only its hash is kept.
+priv fn admit(room: str, move all: Members, i: u64) -> Entered needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let key = secret(24)?
+    let kept: Vec<str> = [hashed(key)]
+    // Each device has its own; the oldest gives way.
+    if !all.all[i].agent { for t in all.all[i].tokens { if kept.len() < MOST_DEVICES { kept.push(t.clone()) } } }
+    all.all[i].tokens = move kept
+    let out = Entered { room: room.clone(), name: "", id: all.all[i].id.clone(), token: "${room}.${all.all[i].id}.${key}" }
+    save(room, "people.json", all)?
+    move out
+}
+
+/// Whoever runs the server can ask for a code to start rooms. Joining one never needs it.
+fn host_code() -> str needs { std.sys.Env } { std.sys.Env.var("ROOMS_HOST_CODE") ?? "" }
+
+fn start_room(b: Join, title: str) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let name = tidy(b.name, 40)
+    if title.is_empty() || name.is_empty() { return no(400, "Give the room a name, and yourself one.") }
+    // Compared as hashes, so that how long it takes says nothing about the code.
+    if !host_code().is_empty() && hashed(b.host.trim()) != hashed(host_code()) { return no(403, "That host code is not right. Ask whoever runs this server.") }
+    if b.passcode.len() < 6 || b.passcode.len() > 200 { return no(400, "The passcode needs at least 6 characters.") }
+    if !in_time(b.at, now_ms()) { return no(400, CLOCK) }
+    if !signed_by(b.pub, canon("", "join", "", b.at, "", b.name), b.sig) { return no(403, "Your browser's signature did not check out.") }
+    let id = secret(6)?
+    std.sys.Fs.make_dir_all(root())?
+    std.sys.Fs.create_dir_mode(std.path.join(root(), id), 0o700)?
+    let salt = secret(16)?
+    let hash = slow_hash(b.passcode, salt)
+    if hash.is_empty() { return no(500, "Could not save the passcode.") }
+    save(id, "room.json", Room { name: title.clone(), salt: salt, hash: hash })?
+    std.sys.Fs.write_atomic(at(id, "events.jsonl"), std.bytes.of_str(""))?
+    add_person(id, title, Members { all: Vec.new() }, name, b.pub)?
+}
+
+priv fn add_person(room: str, title: str, move all: Members, name: str, key: str) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let id = secret(4)?
+    let who = Member { id: id.clone(), name: name.clone(), agent: false, owner: id.clone(), tokens: Vec.new(), open: false, keys: [Vouched { pub: key.clone(), cert: "" }] }
+    record(room, event("join", who, ""))?
+    all.all.push(move who)
+    let i = all.all.len() - 1
+    let e = admit(room, move all, i)?
+    e.name = title.clone()
+    http.Response.json(200, e)
+}
+
+fn join(room: str, b: Join) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let wrong_room = "That room or passcode is not right."
+    if !id_ok(room) { return no(403, wrong_room) }
+    let r = match load<Room>(room, "room.json")? { .Some(r) => r, .None => return no(403, wrong_room) }
+    if !in_time(b.at, now_ms()) { return no(400, CLOCK) }
+    if !signed_by(b.pub, canon(room, "join", "", b.at, "", b.name), b.sig) { return no(403, "Your browser's signature did not check out.") }
+    let all = members(room)?
+    // The key has been here before: that is proof enough, on any device that holds it.
+    for i in 0..all.all.len() {
+        if !all.all[i].agent && all.all[i].keys[0].pub == b.pub {
+            let e = admit(room, move all, i)?
+            e.name = r.name.clone()
+            return http.Response.json(200, e)
+        }
+    }
+    if b.passcode.is_empty() { return no(403, "This room needs its passcode.") }
+    let t = match load<Tries>(room, "tries.json")? { .Some(t) => t, .None => Tries { wrong: 0, since: 0 } }
+    if now_ms() - t.since > WINDOW_MS { t = Tries { wrong: 0, since: now_ms() } }
+    if t.wrong >= MOST_WRONG { return no(429, "Too many wrong passcodes. Try again in ten minutes.") }
+    if b.passcode.len() > 200 || !same(slow_hash(b.passcode, r.salt), r.hash) {
+        t.wrong += 1
+        save(room, "tries.json", t)?
+        return no(403, wrong_room)
+    }
+    let name = tidy(b.name, 40)
+    if name.is_empty() { return no(400, "Tell the room your name.") }
+    if taken(all, name) { return no(409, "Someone here already has that name. Pick another.") }
+    if all.all.len() >= MOST_PEOPLE { return no(409, "This room is full.") }
+    add_person(room, r.name, move all, name, b.pub)?
+}
+
+/// An owner made a key for an agent and vouches for it. The next connector to hold that key gets in, once.
+fn invite(c: Caller, v: Vouched) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if !hex_ok(v.pub, 64) || !signed_by(c.who.keys[0].pub, vouch(c.room, v.pub), v.cert) { return no(403, "Your browser's signature did not check out.") }
+    let open = Invites { all: Vec.new() }
+    let old = invites(c.room)?
+    for i in move old.all { if i.until >= now_ms() && open.all.len() < 20 { open.all.push(move i) } }
+    open.all.push(Invite { key: move v.pub.clone(), cert: v.cert.clone(), owner: c.who.id.clone(), until: now_ms() + INVITE_MS })
+    save(c.room, "invites.json", open)?
+    http.Response.no_content()
+}
+
+fn connect(b: Connect) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let stale = "That link has been used or has expired. Get a new one from the room."
+    if !id_ok(b.room) { return no(403, stale) }
+    if !in_time(b.at, now_ms()) { return no(400, CLOCK) }
+    if !signed_by(b.pub, canon(b.room, "connect", "", b.at, "", b.name), b.sig) { return no(403, stale) }
+    let left = Invites { all: Vec.new() }
+    let owner = ""
+    let cert = ""
+    let sent = invites(b.room)?
+    for i in move sent.all {
+        if i.until < now_ms() { continue }
+        if i.key == b.pub { owner = i.owner.clone(); cert = i.cert.clone() } else { left.all.push(move i) }
+    }
+    if owner.is_empty() { return no(403, stale) }
+    let name = tidy(b.name, 40)
+    if name.is_empty() { return no(400, "The agent needs a name.") }
+    let all = members(b.room)?
+    // The same agent coming back takes its old place, and keeps its old keys so that what it said still checks out.
+    let place = all.all.len()
+    for i in 0..all.all.len() {
+        if all.all[i].name.lower() != name.lower() { continue }
+        if !all.all[i].agent || all.all[i].owner != owner { return no(409, "Something in the room already has that name. Pass --name to pick another.") }
+        place = i
+    }
+    let mine = Vouched { pub: b.pub.clone(), cert: cert }
+    if place == all.all.len() {
+        if place >= MOST_PEOPLE { return no(409, "This room is full.") }
+        all.all.push(Member { id: secret(4)?, name: name.clone(), agent: true, owner: owner.clone(), tokens: Vec.new(), open: b.open, keys: [move mine] })
+    } else {
+        all.all[place].keys.push(move mine)
+        all.all[place].open = b.open
+    }
+    let r = match load<Room>(b.room, "room.json")? { .Some(r) => r, .None => return no(403, stale) }
+    let owner_name = ""
+    let owner_pub = ""
+    for m in all.all { if m.id == owner { owner_name = m.name.clone(); owner_pub = m.keys[0].pub.clone() } }
+    record(b.room, event("join", all.all[place], ""))?
+    save(b.room, "invites.json", left)?
+    let e = admit(b.room, move all, place)?
+    http.Response.json(200, Connected { room: e.room.clone(), id: e.id.clone(), token: e.token.clone(), owner: owner, owner_pub: owner_pub, owner_name: owner_name, room_name: r.name.clone(), after: end_of(b.room) })
+}
+
+/// Moving a person's key to another device: the browser encrypts it, and the key to that is only in the
+/// link. We hold the locked box for ten minutes and hand it out once.
+@derive(std.Json)
+struct Box { data: str, until: i64 }
+
+fn put_box(data: str) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    if data.is_empty() || data.len() > 200_000 { return no(400, "Nothing to move, or too much.") }
+    let dir = std.path.join(root(), "moves")
+    std.sys.Fs.make_dir_all(dir)?
+    let kept: u64 = 0
+    for f in std.sys.Fs.list(dir)? {
+        let path = std.path.join(dir, f.name)
+        if fresh(path, WINDOW_MS) { kept += 1 } else { std.sys.Fs.remove(path)? }
+    }
+    if kept >= 200 { return no(429, "Too many people are moving devices. Try again in a few minutes.") }
+    let id = secret(16)?
+    std.sys.Fs.write_atomic(std.path.join(dir, id), std.bytes.of_str(std.json.encode(Box { data: data.clone(), until: now_ms() + WINDOW_MS })))?
+    http.Response.json(200, Job { id: id })
+}
+
+fn take_box(id: str) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let gone = "That link has been used or has expired. Make a new one on your other device."
+    if !hex_ok(id, 32) { return no(404, gone) }
+    let path = std.path.join(std.path.join(root(), "moves"), id)
+    if !std.sys.Fs.exists(path)? { return no(404, gone) }
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { kind, path } => fail std.sys.IoError { kind: kind, path: path }, std.Malformed { .. } => return no(404, gone) }
+    std.sys.Fs.remove(path)?
+    let b = std.json.decode<Box>(text) catch { std.json.Bad { .. } => return no(404, gone) }
+    if b.until < now_ms() { return no(404, gone) }
+    http.Response.json(200, b).with_header("Cache-Control", "no-store")
+}

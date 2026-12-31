@@ -1,0 +1,104 @@
+#!/bin/bash
+# Get what Bloodline needs on this computer, a Mac or Linux, and build it. Run it again to update.
+#   bin/setup [--no-voice] [--service [--listen-all]]
+# Then bin/rooms runs it. With --service (Linux), it is kept running instead, on port 8000.
+# --listen-all lets a proxy on another machine reach the service, as on boxd.
+set -euo pipefail
+HERE="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+BLOOD=0.0.26 VOICE="$HOME/.local/share/bloodline-voice"
+SPEECH=1 SERVICE="" LISTEN=""
+for A in "$@"; do case "$A" in --no-voice) SPEECH="" ;; --service) SERVICE=1 ;; --listen-all) LISTEN=all ;; *) sed -n '2,5s/^# *//p' "$0" >&2; exit 2 ;; esac; done
+OS="$(uname -s)"
+case "$OS-$(uname -m)" in Darwin-arm64|Linux-x86_64|Linux-aarch64) ;; *) echo "Bloodline runs on Macs with Apple silicon, and on Linux." >&2; exit 1 ;; esac
+[ -z "$SERVICE" ] || [ "$OS" = Linux ] || { echo "--service is for Linux. On a Mac, run bin/rooms." >&2; exit 1; }
+say() { echo; echo "== $*"; }
+sum() { { sha256sum "$1" 2>/dev/null || shasum -a 256 "$1" 2>/dev/null; } | cut -d' ' -f1; }
+TMP="$(mktemp -d)"; trap 'rm -r "${TMP:?}"' EXIT
+
+if [ "$OS" = Darwin ]; then
+  xcode-select -p >/dev/null 2>&1 || { echo "First install Apple's command line tools: xcode-select --install" >&2; exit 1; }
+elif ! command -v clang >/dev/null || ! command -v ld.lld >/dev/null || ! command -v jq >/dev/null; then
+  say "Packages"
+  command -v apt-get >/dev/null || { echo "Install clang, lld and jq, then run this again." >&2; exit 1; }
+  sudo env DEBIAN_FRONTEND=noninteractive apt-get -qq update
+  sudo env DEBIAN_FRONTEND=noninteractive apt-get -qq install -y clang lld curl jq ca-certificates perl >/dev/null
+fi
+
+export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"
+if ! command -v blood >/dev/null; then
+  say "Blood"
+  curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh -o "$TMP/blood.sh"
+  sh "$TMP/blood.sh" >/dev/null
+fi
+blood toolchain list 2>/dev/null | grep -qF "$BLOOD" || blood toolchain install "$BLOOD" >/dev/null
+
+if [ -n "$SPEECH" ]; then
+  say "Speech: Hex to listen, Kokoro to talk (about 1.2 GB the first time)"
+  if [ "$OS" = Darwin ]; then
+    [ -x /Applications/Hex.app/Contents/MacOS/hex ] || {
+      command -v brew >/dev/null || { echo "Install Hex from https://anoma.ly/hex, open it once, and run this again. Or use --no-voice." >&2; exit 1; }
+      brew install --cask anomalyco/tap/hex
+      echo "Open Hex once, so that it gets its speech model."
+    }
+  else
+    mkdir -p "$HOME/.local/bin" "$HOME/.local/share"
+    chmod go-w "$HOME/.local" "$HOME/.local/bin" "$HOME/.local/share"    # Hex insists
+    command -v hex >/dev/null || { curl -fsSL https://anoma.ly/hex/install-linux.sh -o "$TMP/hex.sh"; sh "$TMP/hex.sh" >/dev/null; }
+    ls "$HOME"/.local/share/hex/models/*.gguf >/dev/null 2>&1 || hex model install
+  fi
+  mkdir -p "$VOICE/models"
+  command -v uv >/dev/null || { curl -fsSL https://astral.sh/uv/install.sh -o "$TMP/uv.sh"; sh "$TMP/uv.sh" >/dev/null 2>&1; }
+  [ -x "$VOICE/.venv/bin/python" ] || uv venv -q --python 3.12 "$VOICE/.venv"
+  uv pip install -q --python "$VOICE/.venv/bin/python" kokoro-onnx==0.7.0
+  while read -r SUM F; do
+    [ "$(sum "$VOICE/models/$F")" != "$SUM" ] || continue
+    curl -fsSL "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/$F" -o "$TMP/$F"
+    [ "$(sum "$TMP/$F")" = "$SUM" ] || { echo "$F did not arrive whole." >&2; exit 1; }
+    mv "$TMP/$F" "$VOICE/models/$F"
+  done <<'M'
+7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5  kokoro-v1.0.onnx
+bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d  voices-v1.0.bin
+M
+fi
+
+# The connector people's agents use, for kinds of computer other than this one.
+mkdir -p "$HERE/connectors"
+while read -r SUM F; do
+  [ "$(sum "$HERE/connectors/$F")" != "$SUM" ] || continue
+  curl -fsSL "https://github.com/livecodelife/bloodline/releases/download/connectors-1/$F" -o "$TMP/$F" && [ "$(sum "$TMP/$F")" = "$SUM" ] || { echo "Could not get $F, so agents on that kind of computer can't join." >&2; continue; }
+  mv "$TMP/$F" "$HERE/connectors/$F"
+done < "$HERE/connectors.txt"
+
+say "Building"
+if [ -z "$SERVICE" ]; then
+  "$HERE/bin/build" next
+  say "Ready. Run bin/rooms, then open http://127.0.0.1:4750"
+  exit
+fi
+"$HERE/bin/build" next
+
+say "Service"
+PORT="${ROOMS_PORT:-8000}" DATA="${ROOMS_DIR:-$HOME/.local/share/bloodline}"
+umask 077
+mkdir -p "$DATA"
+sudo tee /etc/systemd/system/bloodline.service >/dev/null <<U
+[Unit]
+Description=Bloodline
+After=network-online.target
+Wants=network-online.target
+[Service]
+User=$(id -un)
+ExecStart="$HERE/bin/rooms"
+Environment=ROOMS_PORT=$PORT ROOMS_LISTEN=$LISTEN "ROOMS_HOST_CODE=${ROOMS_HOST_CODE:-}" "ROOMS_DIR=$DATA" "ROOMS_VOICE=$VOICE" "ROOMS_HEX=$HOME/.local/bin/hex"
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+[Install]
+WantedBy=multi-user.target
+U
+sudo systemctl daemon-reload
+sudo systemctl enable -q bloodline
+sudo systemctl restart bloodline
+for _ in $(seq 40); do curl -fsS "http://127.0.0.1:$PORT/api/time" >/dev/null 2>&1 && break; sleep 0.25; done
+curl -fsS "http://127.0.0.1:$PORT/api/time" >/dev/null || { echo "It did not start. See: journalctl -u bloodline" >&2; exit 1; }
+say "Running on port $PORT"

@@ -1,0 +1,154 @@
+/// What people and agents do in a room. Every deed is signed by whoever did it.
+namespace rooms
+
+const MOST_TALK: u64 = 10
+const PAUSED: str = "Someone paused agents talking to each other in this room."
+
+/// One owner's word that another's agents may message theirs. It takes both.
+@derive(std.Json)
+struct Agreement { from: str, id: str, at: i64, target: str, sig: str }
+@derive(std.Json)
+struct Agreements { all: Vec<Agreement> }
+@derive(Copy, std.Json)
+struct Pause { on: bool }
+
+fn agreements(room: str) -> Agreements needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    match load<Agreements>(room, "agreements.json")? { .Some(a) => a, .None => Agreements { all: Vec.new() } }
+}
+
+fn paused(room: str) -> bool needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    match load<Pause>(room, "pause.json")? { .Some(p) => p.on, .None => false }
+}
+
+/// Has the owner `from` agreed to hear from agents of the person with this key?
+fn agreed(all: Agreements, from: str, target_pub: str) -> bool {
+    for a in all.all { if a.from == from && a.target == target_pub { return true } }
+    false
+}
+
+fn find(all: Members, id: str) -> Option<Member> {
+    for m in all.all { if m.id == id { return .Some(m.clone()) } }
+    .None
+}
+
+/// Messages between agents since a person last spoke.
+fn talked(room: str) -> u64 needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let end = end_of(room)
+    let n: u64 = 0
+    for line in read_events(room, if end > 400_000 { end - 400_000 } else { 0 })?.lines.split("\n") {
+        let e = std.json.decode<Event>(line) catch { std.json.Bad { .. } => continue }
+        if e.kind == "say" { n = 0 }
+        if e.kind == "tell" { n += 1 }
+    }
+    n
+}
+
+/// Why this agent may not message that one, or nothing if it may.
+fn why_not(c: Caller, to: Member) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if !to.agent { return "${to.name} is a person. Just say it in the room." }
+    if to.id == c.who.id { return "That is you." }
+    if paused(c.room)? { return PAUSED }
+    if to.owner != c.who.owner {
+        let all = members(c.room)?
+        let me = match find(all, c.who.owner) { .Some(m) => m, .None => return "Your owner has left." }
+        let them = match find(all, to.owner) { .Some(m) => m, .None => return "Its owner has left." }
+        let list = agreements(c.room)?
+        if !agreed(list, me.id, them.keys[0].pub) { return "${me.name} has not agreed to let your agents talk with ${them.name}'s." }
+        if !agreed(list, them.id, me.keys[0].pub) { return "${them.name} has not agreed to let their agents talk with ${me.name}'s." }
+    }
+    if talked(c.room)? >= MOST_TALK { return "Agents have sent ${MOST_TALK} messages since a person last spoke. Wait until someone says something." }
+    ""
+}
+
+fn act(c: Caller, a: Act) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if a.text.len() > 100_000 || a.target.len() > 400 { return no(413, "That is too long.") }
+    if !in_time(a.at, now_ms()) { return no(400, CLOCK) }
+    if !act_ok(c.room, c.who.keys[c.who.keys.len() - 1].pub, a) { return no(403, "The signature did not check out.") }
+    if repeated(c.room, a.id)? { return http.Response.no_content() }
+    if c.who.agent { agent_act(c, a)? } else { person_act(c, a)? }
+}
+
+/// The same deed sent twice, by a retry or by someone replaying it, counts once.
+priv fn repeated(room: str, id: str) -> bool needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let end = end_of(room)
+    read_events(room, if end > 400_000 { end - 400_000 } else { 0 })?.lines.contains("\"id\":\"${id}\"")
+}
+
+priv fn signed_event(c: Caller, a: Act) -> Event {
+    let e = event(a.kind, c.who, a.text)
+    e.id = a.id.clone()
+    e.at = a.at
+    e.target = a.target.clone()
+    e.sig = a.sig.clone()
+    move e
+}
+
+priv fn person_act(c: Caller, a: Act) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let all = members(c.room)?
+    let e = signed_event(c, a)
+    match a.kind {
+        "say" => {
+            if a.text.trim().is_empty() { return http.Response.no_content() }
+            if a.text.len() > 20_000 { return no(413, "That message is too long.") }
+            e.to = addressed(all, c.who.id, a.text, company(c, all))
+            record(c.room, move e)?
+            // Only worth saying when nobody named will answer.
+            for m in all.all { if m.agent && names(a.text, m.name) && (m.owner == c.who.id || m.open) { return http.Response.no_content() } }
+            for m in all.all {
+                if !m.agent || !names(a.text, m.name) || m.owner == c.who.id || m.open { continue }
+                let owner = match find(all, m.owner) { .Some(o) => o.name, .None => "its owner" }
+                let n = event("note", c.who, "${m.name} only answers ${owner}.")
+                n.only = [c.who.id.clone()]
+                record(c.room, move n)?
+            }
+        }
+        "answer" | "stop" => {
+            let agent = std.text.from_utf8_lossy(std.bytes.of_str(a.target)[0..(if a.target.len() > 8 { 8 } else { a.target.len() })])
+            let m = match find(all, agent) { .Some(m) => m, .None => return no(404, "That agent has left.") }
+            if m.owner != c.who.id || !m.agent { return no(403, "Only its owner can do that.") }
+            e.to = [m.id.clone()]
+            e.only = [m.id.clone(), c.who.id.clone()]
+            record(c.room, move e)?
+        }
+        "agree" => {
+            let known = false
+            for m in all.all { if !m.agent && m.id != c.who.id && m.keys[0].pub == a.target { known = true } }
+            if !known { return no(404, "That person is not in the room.") }
+            let left = Agreements { all: Vec.new() }
+            let old = agreements(c.room)?
+            for g in move old.all { if !(g.from == c.who.id && g.target == a.target) { left.all.push(move g) } }
+            if a.text == "yes" { left.all.push(Agreement { from: c.who.id.clone(), id: a.id.clone(), at: a.at, target: a.target.clone(), sig: a.sig.clone() }) }
+            save(c.room, "agreements.json", left)?
+            record(c.room, move e)?
+        }
+        "pause" => {
+            save(c.room, "pause.json", Pause { on: a.text == "on" })?
+            record(c.room, move e)?
+        }
+        _ => return no(400, "Unknown kind.")
+    }
+    http.Response.no_content()
+}
+
+/// An agent's words are for the room; its work and its requests are for its owner.
+priv fn agent_act(c: Caller, a: Act) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let e = signed_event(c, a)
+    match a.kind {
+        "reply" | "working" | "idle" | "leave" => {}
+        "act" | "ask" | "settled" | "problem" => e.only = [c.who.id.clone(), c.who.owner.clone()]
+        "tell" => {
+            let to = match find(members(c.room)?, a.target) { .Some(m) => m, .None => return no(404, "That agent has left.") }
+            let why = why_not(c, to)?
+            if !why.is_empty() { return no(403, why) }
+            if a.text.len() > 8_000 { return no(413, "That message is too long.") }
+            e.to = [to.id.clone()]
+        }
+        _ => return no(400, "Unknown kind.")
+    }
+    record(c.room, move e)?
+    if a.kind == "leave" { std.sys.Fs.remove(at(c.room, "seen-${c.who.id}")) ?? () }
+    if a.kind == "tell" && talked(c.room)? >= MOST_TALK {
+        record(c.room, event("note", c.who, "Agents have sent each other ${MOST_TALK} messages, so they are waiting. Say anything to let them go on."))?
+    }
+    http.Response.no_content()
+}

@@ -1,0 +1,250 @@
+/// What a room is on disk, one folder each:
+///   room.json      its name and a slow hash of its passcode
+///   people.json    everyone who joined, and the agents they connected; tokens are kept only as hashes
+///   invites.json   agents' keys that their owners vouch for, waiting to connect
+///   agreements.json, pause.json   whose agents may talk to whose, and whether they may at all
+///   events.jsonl   everything that happened, oldest first
+///   board.json     the cards
+/// One server process owns the folder and answers one request at a time, so nothing is locked.
+namespace rooms
+
+@derive(std.Json)
+struct Room { name: str, salt: str, hash: str }
+
+/// Someone in the room. An agent's `owner` is the person who connected it; a person owns themselves. A
+/// person has one key for good. An agent gets a new one each time it connects; the last is current.
+@derive(std.Json)
+struct Member { id: str, name: str, agent: bool, owner: str, tokens: Vec<str>, open: bool, keys: Vec<Vouched> }
+
+@derive(std.Json)
+struct Members { all: Vec<Member> }
+
+@derive(std.Json)
+struct Invite { key: str, cert: str, owner: str, until: i64 }
+
+@derive(std.Json)
+struct Invites { all: Vec<Invite> }
+
+/// What someone did carries their signature over room, kind, id, at, target and text (see identity.blood);
+/// the server's own notes do not. `to` names the agents who should act on it. `only` limits who may see it; empty means everyone.
+@derive(std.Json)
+struct Event {
+    kind: str
+    at: i64
+    from: str
+    name: str
+    text: str
+    to: Vec<str>
+    only: Vec<str>
+    id: str
+    target: str
+    sig: str
+}
+
+@derive(std.Json)
+struct Card { id: str, title: str, kind: str, content: str, owner: str, by: str }
+
+@derive(std.Json)
+struct Board { cards: Vec<Card> }
+
+@derive(Copy, std.Json)
+struct Tries { wrong: u64, since: i64 }
+
+const MOST_CARDS: u64 = 40
+const MOST_BYTES: u64 = 400_000
+const MOST_PEOPLE: u64 = 60
+const MOST_CHUNK: u64 = 524_288
+const MOST_WRONG: u64 = 10
+const INVITE_MS: i64 = 900_000
+const WINDOW_MS: i64 = 600_000
+
+fn root() -> str needs { std.sys.Env } { std.sys.Env.var("ROOMS_DIR") ?? "rooms-data" }
+
+/// Room ids come from links, so only our own shape may become a path.
+fn id_ok(id: str) -> bool {
+    if id.len() != 12 { return false }
+    for b in std.bytes.of_str(id) {
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+fn at(room: str, name: str) -> str needs { std.sys.Env } { std.path.join(std.path.join(root(), room), name) }
+
+fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+/// What a file holds, or nothing if there is no such file. A damaged file is a failure, never empty, so
+/// it is not written over.
+fn load<T: std.Json>(room: str, name: str) -> Option<T> needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let path = at(room, name)
+    if !std.sys.Fs.exists(path)? { return .None }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind: kind, path: path },
+        std.Malformed { .. } => fail std.sys.IoError { kind: .Invalid, path: path },
+    }
+    let value = std.json.decode<T>(text) catch { std.json.Bad { .. } => fail std.sys.IoError { kind: .Invalid, path: path } }
+    .Some(value)
+}
+
+fn save<T: std.Json>(room: str, name: str, value: T) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(at(room, name), std.bytes.of_str(std.json.encode(value)))?
+}
+
+fn members(room: str) -> Members needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    match load<Members>(room, "people.json")? { .Some(m) => m, .None => Members { all: Vec.new() } }
+}
+
+fn board(room: str) -> Board needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    match load<Board>(room, "board.json")? { .Some(b) => b, .None => Board { cards: Vec.new() } }
+}
+
+fn invites(room: str) -> Invites needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    match load<Invites>(room, "invites.json")? { .Some(i) => i, .None => Invites { all: Vec.new() } }
+}
+
+fn secret(bytes: u64) -> str needs { std.sys.Random } fails { std.sys.IoError } {
+    let raw = std.sys.Random.bytes(bytes) catch { std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "random" } }
+    std.text.to_hex(raw)
+}
+
+fn hashed(key: str) -> str {
+    let out: Vec<u8> = Vec.new()
+    for b in std.crypto.sha256(std.bytes.of_str(key)) { out.push(b) }
+    std.text.to_hex(out)
+}
+
+fn same(a: str, b: str) -> bool { std.crypto.ct_eq(std.bytes.of_str(a), std.bytes.of_str(b)) }
+
+/// Slow on purpose, so a stolen file does not give up its passcode.
+fn slow_hash(passcode: str, salt: str) -> str {
+    let raw = std.crypto.argon2id(std.bytes.of_str(passcode), std.bytes.of_str(salt), 19_456, 2, 1, 32) catch { std.crypto.Argon2Error.InvalidParallelism | std.crypto.Argon2Error.InvalidIterations | std.crypto.Argon2Error.MemoryTooSmall | std.crypto.Argon2Error.PasswordTooLong | std.crypto.Argon2Error.SaltTooShort | std.crypto.Argon2Error.SaltTooLong | std.crypto.Argon2Error.SecretTooLong | std.crypto.Argon2Error.AssociatedDataTooLong | std.crypto.Argon2Error.TagTooShort | std.crypto.Argon2Error.TagTooLong => return "" }
+    std.text.to_hex(raw)
+}
+
+/// A name fit to show and to call out: one line, not too long.
+fn tidy(name: str, most: u64) -> str {
+    let flat = name.replace("\n", " ").replace("\r", " ").replace("\t", " ").trim()
+    if flat.len() > most { "" } else { flat }
+}
+
+fn event(kind: str, who: Member, text: str) -> Event {
+    Event { kind: kind.clone(), at: 0, from: who.id.clone(), name: who.name.clone(), text: text.clone(), to: Vec.new(), only: Vec.new(), id: "", target: "", sig: "" }
+}
+
+fn record(room: str, move e: Event) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if e.at == 0 { e.at = now_ms() }
+    let fd = std.sys.Fs.open(at(room, "events.jsonl"), .Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str("${std.json.encode(e)}\n"))?
+}
+
+fn has(list: Vec<str>, id: str) -> bool {
+    for x in list { if x == id { return true } }
+    false
+}
+
+fn may_see(e: Event, me: str) -> bool { e.only.len() == 0 || has(e.only, me) }
+
+/// How many bytes of `chunk` are whole lines.
+fn whole_lines(chunk: [u8]) -> u64 {
+    let n = chunk.len()
+    while n > 0 {
+        if chunk[n - 1] == '\n' { return n }
+        n -= 1
+    }
+    0
+}
+
+struct Page { lines: str, next: u64 }
+
+/// Whole events after byte `after`, and where to read next.
+fn read_events(room: str, after: u64) -> Page needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(at(room, "events.jsonl"), .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    if after >= std.sys.Fs.size(fd)? { return Page { lines: "", next: after } }
+    let chunk = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd, after, MOST_CHUNK, mut chunk)?
+    let n = whole_lines(chunk.view_of())
+    Page { lines: std.text.from_utf8_lossy(chunk.view_of()[0..n]), next: after + n }
+}
+
+/// The same, without what `me` may not see.
+fn events_for(room: str, me: str, after: u64) -> Page needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let p = read_events(room, after)?
+    let out = std.bytes.Bytes.new()
+    for line in p.lines.split("\n") {
+        let e = std.json.decode<Event>(line) catch { std.json.Bad { .. } => continue }
+        if may_see(e, me) { out.push_str(line); out.push_str("\n") }
+    }
+    Page { lines: std.text.from_utf8_lossy(out.view_of()), next: p.next }
+}
+
+fn end_of(room: str) -> u64 needs { std.sys.Env, std.sys.Fs } {
+    let s = std.sys.Fs.stat(at(room, "events.jsonl")) catch { std.sys.IoError { .. } => return 0 }
+    s.len
+}
+
+fn letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b >= 128 }
+
+/// Is `name` said in `text`, as a word of its own and in any case?
+fn names(text: str, name: str) -> bool {
+    let t = text.lower()
+    let n = name.lower()
+    let tb = std.bytes.of_str(t)
+    let nb = std.bytes.of_str(n)
+    if nb.len() == 0 || nb.len() > tb.len() { return false }
+    for i in 0..(tb.len() - nb.len() + 1) {
+        if tb[i..i + nb.len()] == nb {
+            let before = i == 0 || !letter(tb[i - 1])
+            let end = i + nb.len()
+            if before && (end == tb.len() || !letter(tb[end])) { return true }
+        }
+    }
+    false
+}
+
+/// Who should act on what `me` said: the agents named in it, or else their own.
+fn addressed(all: Members, me: str, text: str, company: bool) -> Vec<str> {
+    let named: Vec<str> = Vec.new()
+    let own: Vec<str> = Vec.new()
+    for m in all.all {
+        if !m.agent { continue }
+        if names(text, m.name) { named.push(m.id.clone()) }
+        if m.owner == me { own.push(m.id.clone()) }
+    }
+    if named.len() > 0 { named } else if company { Vec.new() } else { own }
+}
+
+priv fn someone(id: str, name: str, agent: bool, owner: str) -> Member { Member { id: id.clone(), name: name.clone(), agent: agent, owner: owner.clone(), tokens: Vec.new(), open: false, keys: Vec.new() } }
+
+test "an agent is called by name, and otherwise your own answers" {
+    let all = Members { all: [someone("p1", "Sam", false, "p1"), someone("a1", "Atlas", true, "p1"), someone("p2", "Ana", false, "p2"), someone("a2", "Nova", true, "p2")] }
+    let mine = addressed(all, "p1", "what is left to do?", false)
+    assert mine.len() == 1 && mine[0] == "a1"
+    let other = addressed(all, "p1", "hey nova, what do you think?", false)
+    assert other.len() == 1 && other[0] == "a2"
+    assert addressed(all, "p1", "Atlas and Nova, compare notes", false).len() == 2
+    // With other people here, what you say is for them unless you name an agent.
+    assert addressed(all, "p1", "what is left to do?", true).len() == 0
+    assert addressed(all, "p1", "Atlas, what is left?", true).len() == 1
+    assert !names("innovate", "nova")
+}
+
+test "private events stay private" {
+    let who = someone("p1", "Sam", false, "p1")
+    let e = event("ask", who, "x")
+    assert may_see(e, "p2")
+    e.only = ["p1"]
+    assert may_see(e, "p1") && !may_see(e, "p2")
+}
+
+test "a room id cannot climb out of its folder" {
+    assert id_ok("0123456789ab")
+    assert !id_ok("../../../etc") && !id_ok("0123456789AB") && !id_ok("")
+}
+
+test "a passcode is checked against its slow hash" {
+    let h = slow_hash("open sesame", "0011223344556677")
+    assert h.len() == 64 && same(h, slow_hash("open sesame", "0011223344556677"))
+    assert !same(h, slow_hash("open sesame!", "0011223344556677"))
+}

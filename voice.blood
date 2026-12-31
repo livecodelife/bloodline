@@ -1,0 +1,96 @@
+/// Speech in a room. The slow work is done by voice/worker.py beside the server, which takes jobs from a
+/// folder, so a long sentence never holds up anyone else.
+namespace rooms
+
+@derive(std.Json)
+struct Speak { agent: str, text: str }
+@derive(std.Json)
+struct Job { id: str }
+@derive(std.Json)
+struct Heard { text: str }
+
+const MOST_WAITING: u64 = 24
+const MOST_SAID: u64 = 1_500
+
+/// One voice each, so you can tell agents apart. After these they repeat.
+priv fn voice_of(nth: u64) -> str {
+    match nth % 6 {
+        0 => "am_michael"
+        1 => "bm_george"
+        2 => "am_fenrir"
+        3 => "am_puck"
+        4 => "bm_fable"
+        _ => "am_onyx"
+    }
+}
+
+fn voice_path(name: str) -> str needs { std.sys.Env } { std.path.join(std.path.join(root(), "voice"), name) }
+
+fn can_speak() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock } { fresh(voice_path("ready"), 20_000) }
+
+fn waiting(prefix: str, suffix: str) -> u64 needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let n: u64 = 0
+    for f in std.sys.Fs.list(std.path.join(root(), "voice"))? { if f.name.starts_with(prefix) && f.name.ends_with(suffix) { n += 1 } }
+    n
+}
+
+fn hex_ok(id: str, len: u64) -> bool {
+    if id.len() != len { return false }
+    for b in std.bytes.of_str(id) { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false } }
+    true
+}
+
+/// A recording to be written down. Its id starts with the speaker's, and only they may read the result.
+fn hear(c: Caller, wav: [u8]) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    if !can_speak() { return no(503, "Voice is not running on this server.") }
+    if wav.len() < 44 || std.text.from_utf8_lossy(wav[0..4]) != "RIFF" { return no(400, "That is not a recording.") }
+    if waiting("hear-", ".wav")? >= MOST_WAITING { return no(429, "Too many people are talking at once. Try again.") }
+    let id = "${c.who.id}${secret(8)?}"
+    std.sys.Fs.write_atomic(voice_path("hear-${id}.wav"), wav)?
+    http.Response.json(200, Job { id: id })
+}
+
+fn heard(c: Caller, id: str) -> http.Response needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if !hex_ok(id, 24) || !id.starts_with(c.who.id) { return no(404, "There is no such recording.") }
+    let path = voice_path("hear-${id}.txt")
+    if !std.sys.Fs.exists(path)? {
+        return if std.sys.Fs.exists(voice_path("hear-${id}.wav"))? || std.sys.Fs.exists(path)? { http.Response.empty(202) } else { no(404, "There is no such recording.") }
+    }
+    let bytes = std.sys.Fs.read(path)?
+    std.sys.Fs.remove(path)?
+    http.Response.json(200, Heard { text: std.text.from_utf8_lossy(bytes).trim() })
+}
+
+/// Something an agent said, to be spoken in its voice. Everyone asking for the same sentence shares it.
+fn speak(c: Caller, s: Speak) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if !can_speak() { return no(503, "Voice is not running on this server.") }
+    let text = s.text.replace("\n", " ").replace("\t", " ").trim()
+    if text.is_empty() || text.len() > MOST_SAID { return no(400, "Nothing to say, or too much at once.") }
+    let voice = ""
+    let nth: u64 = 0
+    for m in members(c.room)?.all {
+        if !m.agent { continue }
+        if m.id == s.agent { voice = voice_of(nth) }
+        nth += 1
+    }
+    if voice.is_empty() { return no(404, "That agent has left.") }
+    let id = std.text.from_utf8_lossy(std.bytes.of_str(hashed("${voice}\t${text}"))[0..32])
+    let made = std.sys.Fs.exists(voice_path("say-${id}.wav"))? || std.sys.Fs.exists(voice_path("say-${id}.job"))?
+    if !made {
+        if waiting("say-", ".job")? >= MOST_WAITING * 4 { return no(429, "The voice is too busy.") }
+        std.sys.Fs.write_atomic(voice_path("say-${id}.job"), std.bytes.of_str("${voice}\t${text}"))?
+    }
+    http.Response.json(200, Job { id: id })
+}
+
+fn sound(id: str) -> http.Response needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if !hex_ok(id, 32) { return no(404, "There is no such sound.") }
+    let path = voice_path("say-${id}.wav")
+    if std.sys.Fs.exists(path)? { return http.Response.bytes(200, std.sys.Fs.read(path)?).with_content_type("audio/wav").with_header("Cache-Control", "no-store") }
+    if std.sys.Fs.exists(voice_path("say-${id}.job"))? { http.Response.empty(202) } else { no(404, "There is no such sound.") }
+}
+
+test "recording ids are ours alone" {
+    assert hex_ok("0123456789abcdef01234567", 24)
+    assert !hex_ok("../../../../etc/passwd00", 24) && !hex_ok("0123", 24)
+}

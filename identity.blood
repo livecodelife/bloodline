@@ -1,0 +1,82 @@
+/// Who said it. Every person's browser and every agent's connector holds an ed25519 key and signs what it
+/// does; the server, the other browsers and the agents' connectors all check. Nobody makes an account.
+///
+/// A person's key says "the same person as before", not who they are. An agent's key comes with its owner's
+/// signature over it, so an agent always belongs to a person.
+namespace rooms
+
+/// How far a signature's time may be from ours.
+const SKEW_MS: i64 = 300_000
+
+/// The exact text that is signed. Only `text` may hold line breaks, and it comes last.
+fn canon(room: str, kind: str, id: str, at: i64, target: str, text: str) -> str {
+    "bloodline-v1\n${room}\n${kind}\n${id}\n${at}\n${target}\n${text}"
+}
+
+/// What an owner signs to vouch for an agent's key in one room.
+fn vouch(room: str, agent_pub: str) -> str { canon(room, "agent", "", 0, "", agent_pub) }
+
+priv fn bytes32(hex: str) -> Option<[u8; 32]> {
+    if !hex_ok(hex, 64) { return .None }
+    let v = std.text.from_hex(hex) catch { std.Malformed { .. } => return .None }
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32u64 { out[i] = v[i] }
+    .Some(out)
+}
+
+fn signed_by(pub_hex: str, message: str, sig_hex: str) -> bool {
+    if !hex_ok(sig_hex, 128) { return false }
+    let key = match bytes32(pub_hex) { .Some(k) => k, .None => return false }
+    let sig = std.text.from_hex(sig_hex) catch { std.Malformed { .. } => return false }
+    std.crypto.ed25519_verify_bytes(key, std.bytes.of_str(message), sig) is .Valid
+}
+
+fn public_of(seed_hex: str) -> str {
+    let seed = match bytes32(seed_hex) { .Some(s) => s, .None => return "" }
+    let out: Vec<u8> = Vec.new()
+    for b in std.crypto.ed25519_public(seed) { out.push(b) }
+    std.text.to_hex(out)
+}
+
+fn sign(seed_hex: str, message: str) -> str {
+    let seed = match bytes32(seed_hex) { .Some(s) => s, .None => return "" }
+    let out: Vec<u8> = Vec.new()
+    for b in std.crypto.ed25519_sign_bytes(seed, std.bytes.of_str(message)) { out.push(b) }
+    std.text.to_hex(out)
+}
+
+fn in_time(at: i64, now: i64) -> bool { at - now < SKEW_MS && now - at < SKEW_MS }
+
+/// A signed deed. `target` depends on the kind: an agent, a request, another person's key.
+@derive(std.Json)
+struct Act { kind: str, id: str, at: i64, target: str, text: str, sig: str }
+
+fn act_ok(room: str, pub_hex: str, a: Act) -> bool {
+    hex_ok(a.id, 16) && !a.target.contains("\n") && signed_by(pub_hex, canon(room, a.kind, a.id, a.at, a.target, a.text), a.sig)
+}
+
+fn signed_act(room: str, seed: str, kind: str, at: i64, id: str, target: str, text: str) -> Act {
+    let flat = target.replace("\n", " ")
+    let sig = sign(seed, canon(room, kind, id, at, flat, text))
+    Act { kind: kind.clone(), id: id.clone(), at: at, target: flat, text: text.clone(), sig: sig }
+}
+
+/// An event as it was signed, or not.
+fn event_ok(room: str, pub_hex: str, e: Event) -> bool {
+    hex_ok(e.id, 16) && signed_by(pub_hex, canon(room, e.kind, e.id, e.at, e.target, e.text), e.sig)
+}
+
+test "a signature covers every part" {
+    let seed = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+    let key = public_of(seed)
+    assert key == "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    let a = signed_act("0123456789ab", seed, "say", 5, "0123456789abcdef", "", "hello\nthere")
+    assert act_ok("0123456789ab", key, a) && !act_ok("ba9876543210", key, a)
+    a.text = "hello"
+    assert !act_ok("0123456789ab", key, a)
+    assert !signed_by("", "x", "") && !signed_by(key, "x", "00")
+}
+
+test "text cannot pass for another field" {
+    assert canon("r", "say", "1", 5, "", "a\nb") != canon("r", "say", "1", 5, "a", "b")
+}

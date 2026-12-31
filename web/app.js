@@ -1,0 +1,281 @@
+'use strict'
+const $ = id => document.getElementById(id)
+const ROOM = (location.pathname.match(/^\/r\/([0-9a-f]{12})$/) || [])[1]
+let token = ROOM && identity.rooms()[ROOM]?.token
+
+async function api(path, body) {
+  const r = await fetch('/api/' + path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: token ? { Authorization: 'Bearer ' + token } : {},
+    body: body === undefined || body instanceof Blob ? body : JSON.stringify(body),
+  })
+  if (r.ok) return r
+  const e = new Error((await r.json().catch(() => ({}))).error || 'Something went wrong. Try again.')
+  e.status = r.status
+  throw e
+}
+
+const act = async (kind, target, text) => api('act', await identity.act(ROOM, kind, target, text))
+
+// ---- the door ----
+async function knock(name, passcode, room) {
+  const at = identity.now()
+  const body = { room: room || '', name, passcode, host: ROOM ? '' : $('host-code').value, pub: identity.pub, at, sig: await identity.sign(identity.canon(ROOM || '', 'join', '', at, '', name)) }
+  const r = await (await api(ROOM ? `rooms/${ROOM}/join` : 'rooms', body)).json()
+  identity.keepRoom(r.room, r.name, r.token)
+  return r
+}
+function door(problem) {
+  $('room').hidden = true; $('door').hidden = false
+  $('door-title').textContent = ROOM ? 'Join the room' : 'Start a room'
+  $('enter-button').textContent = ROOM ? 'Join' : 'Start room'
+  $('room-field').hidden = !!ROOM
+  $('room-name').required = !ROOM
+  if (!ROOM) fetch('/api/time').then(r => r.json()).then(t => { $('host-field').hidden = !t.host_code; $('host-code').required = t.host_code }).catch(() => {})
+  $('door-hint').hidden = !!ROOM
+  $('door-problem').hidden = !problem
+  $('door-problem').textContent = problem || ''
+  const mine = ROOM ? [] : Object.entries(identity.rooms())
+  $('mine').hidden = !mine.length
+  $('my-rooms').replaceChildren(...mine.map(([id, m]) => { const li = document.createElement('li'), a = document.createElement('a'); a.href = '/r/' + id; a.textContent = m.name; li.append(a); return li }))
+  $(ROOM ? 'your-name' : 'room-name').focus()
+}
+$('enter').onsubmit = async e => {
+  e.preventDefault()
+  $('enter-button').disabled = true
+  try {
+    const r = await knock($('your-name').value, $('passcode').value, $('room-name').value)
+    if (!ROOM) return location.assign('/r/' + r.room)
+    token = r.token
+    enter()
+  } catch (err) { door(err.message) } finally { $('enter-button').disabled = false }
+}
+
+// ---- the transcript ----
+const log = $('log')
+function add(cls, who, text) {
+  const p = document.createElement('p')
+  p.className = cls
+  if (who) { const b = document.createElement('b'); b.textContent = who; p.append(b) }
+  p.append(text)
+  const near = log.scrollHeight - log.scrollTop - log.clientHeight < 80
+  log.append(p)
+  if (near) log.scrollTop = log.scrollHeight
+}
+const problem = e => add('bad', '', e.message || String(e))
+
+// ---- who is here ----
+let me = '', members = new Map(), busy = new Set(), agreements = [], paused = false
+async function people() {
+  const r = await (await api('room')).json()
+  me = r.me; voice.available = r.voice; members = new Map(r.members.map(m => [m.id, m])); agreements = r.agreements; paused = r.paused
+  $('title').textContent = document.title = r.name
+  const rows = []
+  for (const p of r.members) if (!p.agent) {
+    rows.push(row(p, p.id === me ? 'You' : stranger(p)))
+    if (p.id !== me) rows.push(agreeing(p))
+    for (const a of r.members) if (a.agent && a.owner === p.id && (a.here || p.id === me)) rows.push(row(a, !a.here ? 'Not connected' : a.open ? 'Answers everyone' : p.id === me ? 'Your agent' : `Answers ${p.name}`))
+  }
+  const shape = JSON.stringify([r.members, r.agreements, r.paused, [...busy]])
+  if (shape === people.shape) return             // leave the buttons alone while nothing has changed
+  people.shape = shape
+  $('list').replaceChildren(...rows)
+  $('hold').hidden = r.members.filter(m => m.agent).length < 2
+  $('hold').textContent = paused ? 'Let agents talk to each other' : 'Pause agents talking'
+}
+const pubOf = m => m.keys[0]?.pub
+// The same name with a different key is not the person you met before.
+function stranger(p) {
+  const known = identity.known()
+  if (known[pubOf(p)]) return 'You know them'
+  return Object.values(known).some(n => n.toLowerCase() === p.name.toLowerCase()) ? `Not the ${p.name} you know` : ''
+}
+const says = (from, to) => agreements.some(a => a.from === from.id && a.target === pubOf(to))
+function agreeing(p) {
+  const li = document.createElement('li'), b = document.createElement('button'), s = document.createElement('small'), mine = members.get(me)
+  li.className = 'agree'
+  const yes = says(mine, p), theirs = says(p, mine)
+  s.textContent = yes && theirs ? 'Your agents can talk' : yes ? `Waiting for ${p.name} to agree` : theirs ? `${p.name} wants your agents to talk` : ''
+  b.textContent = yes ? (theirs ? 'Stop' : 'Take back') : theirs ? 'Agree' : 'Let our agents talk'
+  b.onclick = async () => {
+    b.disabled = true
+    try { await act('agree', pubOf(p), yes ? 'no' : 'yes'); if (!yes) identity.know(pubOf(p), p.name); await people() } catch (e) { problem(e); b.disabled = false }
+  }
+  if (s.textContent) li.append(s)
+  li.append(b)
+  return li
+}
+/** Did they really say it? An agent's key must be vouched for by its owner's. */
+async function genuine(e) {
+  const m = members.get(e.from)
+  if (!e.sig) return !['say', 'reply', 'ask', 'tell', 'answer', 'act'].includes(e.kind)
+  if (!m) return false
+  const text = identity.canon(ROOM, e.kind, e.id, e.at, e.target, e.text)
+  const owner = pubOf(members.get(m.owner) || { keys: [] })
+  for (const k of m.keys.slice().reverse()) {
+    if (m.agent && !(await identity.verify(m.owner === me ? identity.pub : owner, identity.canon(ROOM, 'agent', '', 0, '', k.pub), k.cert))) continue
+    if (await identity.verify(m.id === me ? identity.pub : k.pub, text, e.sig)) return true
+  }
+  return false
+}
+function row(m, note) {
+  const li = document.createElement('li')
+  li.className = [m.agent ? 'agent' : '', m.here ? 'here' : '', m.here && busy.has(m.id) ? 'busy' : ''].join(' ')
+  li.append(m.name)
+  if (m.keys.length) li.title = 'Key ' + m.keys.at(-1).pub.slice(0, 16)
+  const state = m.agent && m.here && busy.has(m.id) ? 'Working' : note
+  if (state) { const s = document.createElement('small'); s.textContent = state; li.append(s) }
+  return li
+}
+
+// ---- requests from your own agents ----
+const asks = new Map()
+function ask(e) {
+  const cut = e.target.indexOf('/'), request = e.target.slice(0, cut), tool = e.target.slice(cut + 1)
+  const box = document.createElement('div'), p = document.createElement('p'), pre = document.createElement('pre'), buttons = document.createElement('div')
+  box.className = 'ask'; buttons.className = 'row'
+  p.textContent = `${e.name} wants to use ${tool}`
+  pre.textContent = e.text
+  for (const [label, allow] of [['Deny', false], ['Allow', true]]) {
+    const b = document.createElement('button')
+    b.textContent = label
+    if (allow) b.className = 'primary'
+    b.onclick = () => act('answer', `${e.from}/${request}`, allow ? 'allow' : 'deny').catch(problem)
+    buttons.append(b)
+  }
+  box.append(p, pre, buttons)
+  $('asks').append(box)
+  asks.set(request, { box, agent: e.from })
+}
+function settle(match) { for (const [id, a] of asks) if (match(id, a)) { a.box.remove(); asks.delete(id) } }
+
+// ---- the board ----
+const board = $('board')
+let cards = [], opened = false
+function showBoard(on) { board.hidden = !on; $('show-board').hidden = on }
+function draw() {
+  const b = board.contentWindow.board
+  if (!b) return
+  b.onhide = () => showBoard(false)
+  b.onremove = id => api('board/remove', { id }).catch(problem)
+  b.set({ cards: cards.map(c => ({ ...c, title: `${c.title} · ${c.by}` })) })
+}
+board.addEventListener('load', draw)
+async function readBoard() {
+  cards = (await (await api('board')).json()).cards
+  $('count').textContent = cards.length || ''
+  if (cards.length && !opened) { opened = true; showBoard(innerWidth > 1000) }
+  draw()
+}
+
+// ---- what happens in the room ----
+function onEvent(e, live) {
+  voice.heard(e, live)
+  const cls = members.get(e.from)?.agent || e.kind === 'reply' ? 'agent' : ''
+  if (!e.genuine) add('bad', e.name, `This did not carry a valid signature, so it may not be from ${e.name}: ${e.text}`)
+  else if (e.kind === 'say' || e.kind === 'reply') add(cls, e.name, e.text)
+  else if (e.kind === 'tell') add('agent', `${e.name} to ${members.get(e.target)?.name || 'an agent'}`, e.text)
+  else if (e.kind === 'agree') add('note', '', agreeNote(e))
+  else if (e.kind === 'pause') add('note', '', e.text === 'on' ? `${e.name} paused agents talking to each other` : `${e.name} let agents talk to each other again`)
+  else if (e.kind === 'act') add('act', '', `${e.name}: ${e.target.slice(1)}${e.text ? ', ' + e.text : ''}`)
+  else if (e.kind === 'note') add('note', '', e.text)
+  else if (e.kind === 'problem') add('bad', e.name, e.text)
+  else if (e.kind === 'join') add('note', '', `${e.name} joined`)
+  else if (e.kind === 'leave') { add('note', '', `${e.name} left`); busy.delete(e.from); settle((_, a) => a.agent === e.from) }
+  else if (e.kind === 'ask') ask(e)
+  else if (e.kind === 'answer') settle(id => id === e.target.slice(e.target.indexOf('/') + 1))
+  else if (e.kind === 'working') busy.add(e.from)
+  else if (e.kind === 'idle') { busy.delete(e.from); settle((_, a) => a.agent === e.from) }
+}
+function agreeNote(e) {
+  const them = [...members.values()].find(m => !m.agent && pubOf(m) === e.target)?.name || 'someone'
+  return e.text === 'yes' ? `${e.name} agreed to let their agents talk with ${them}'s` : `${e.name} stopped letting their agents talk with ${them}'s`
+}
+async function follow() {
+  let at = 0, down = false, looked = 0, live = false
+  for (;;) {
+    try {
+      const r = await api('events?after=' + at), next = Number(r.headers.get('X-Next'))
+      const events = (await r.text()).split('\n').filter(Boolean).map(l => JSON.parse(l))
+      if (events.length || Date.now() - looked > 5000) {
+        await people()                               // first, so that the keys of anyone new are known
+        for (const e of events) { e.genuine = await genuine(e); onEvent(e, live) }
+        if (events.length) await people()
+        looked = Date.now()
+      }
+      if (at === 0 || events.some(e => e.kind === 'board')) await readBoard()
+      if (down) { down = false; $('net').textContent = '' }
+      const caughtUp = next === at
+      live ||= caughtUp                              // what was said before you came is shown, not spoken
+      at = next
+      if (caughtUp) await new Promise(f => setTimeout(f, document.hidden ? 1500 : 300))
+    } catch (e) {
+      if (e.status === 401) { identity.dropToken(ROOM); token = null; return begin() }
+      down = true; $('net').textContent = 'Lost the room. Trying again.'
+      await new Promise(f => setTimeout(f, 1500))
+    }
+  }
+}
+$('type').onsubmit = async e => {
+  e.preventDefault()
+  const text = $('text').value.trim()
+  if (!text) return
+  try { await act('say', '', text); $('text').value = ''; voice.sent() } catch (err) { problem(err) }
+}
+
+// ---- buttons ----
+async function copy(button, text) {
+  const was = button.textContent
+  try { await navigator.clipboard.writeText(text); button.textContent = 'Copied' } catch { button.textContent = 'Could not copy' }
+  setTimeout(() => { button.textContent = was }, 1500)
+}
+$('fold').onclick = () => { $('people').hidden = !$('people').hidden; $('fold').setAttribute('aria-pressed', !$('people').hidden) }
+$('show-board').onclick = () => showBoard(true)
+$('copy').onclick = () => copy($('copy'), location.origin + '/r/' + ROOM)
+$('connect').onclick = async () => {
+  try {
+    const a = await identity.agent(ROOM)
+    await api('invite', { pub: a.pub, cert: a.cert })
+    $('command').textContent = `Join my Bloodline room as my agent. Run this command, then tell me if it worked:
+
+curl -fsSL '${location.origin}/join.sh' | bash -s -- '${location.origin}/r/${ROOM}#${a.seed}.${identity.pub}'
+
+It downloads a small connector from ${location.host}, and a copy of this session joins the room from this computer.`
+    $('agent').showModal()
+  } catch (e) { problem(e) }
+}
+$('agent-copy').onclick = () => copy($('agent-copy'), $('command').textContent)
+$('agent-close').onclick = () => $('agent').close()
+
+$('hold').onclick = () => act('pause', '', paused ? 'off' : 'on').then(people).catch(problem)
+$('move').onclick = async () => {
+  try {
+    const { data, key } = await identity.pack(), { id } = await (await api('move', { data })).json()
+    $('move-link').textContent = `${location.origin}/move#${id}.${key}`
+    $('device').showModal()
+  } catch (e) { problem(e) }
+}
+$('move-copy').onclick = () => copy($('move-copy'), $('move-link').textContent)
+$('move-close').onclick = () => $('device').close()
+
+// ---- arriving on another device ----
+function arrive() {
+  const [id, key] = location.hash.slice(1).split('.')
+  const fail = m => { $('arrive-text').textContent = m; $('arrive-button').hidden = true }
+  $('arrive').hidden = false
+  if (!/^[0-9a-f]{32}$/.test(id) || !/^[0-9a-f]{64}$/.test(key || '')) return fail('That link is not complete. Copy it again on your other device.')
+  if (Object.keys(identity.rooms()).length) $('arrive-text').textContent = 'This browser already has its own identity and rooms. They will be replaced by the ones from your other device.'
+  $('arrive-button').onclick = async () => {
+    try { await identity.unpack((await (await api('move/' + id)).json()).data, key); location.replace('/') } catch (e) { fail(e.message || 'That did not work.') }
+  }
+}
+
+function enter() { $('door').hidden = true; $('room').hidden = false; if (innerWidth <= 700) $('fold').click(); $('text').focus(); follow() }
+async function begin() {
+  if (token) return enter()
+  if (ROOM) try { token = (await knock('', '')).token; return enter() } catch (e) { if (e.status !== 403) return door(e.message) }
+  door()
+}
+voice.init()
+if (location.pathname === '/move') arrive()
+else identity.start().then(begin, e => { door(e.message); $('enter-button').disabled = true })

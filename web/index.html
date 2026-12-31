@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bloodline</title>
+<link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css">
+</head><body>
+<main id="door" class="door" hidden>
+  <form id="enter">
+    <h1 id="door-title">Start a room</h1>
+    <label id="room-field">Room name<input id="room-name" maxlength="60" autocomplete="off"></label>
+    <label>Your name<input id="your-name" maxlength="40" autocomplete="name" required></label>
+    <label id="host-field" hidden>Host code<input id="host-code" type="password" autocomplete="off"></label>
+    <label>Passcode<input id="passcode" type="password" minlength="6" maxlength="200" autocomplete="off" required></label>
+    <p class="hint" id="door-hint">People need the room's link and this passcode to come in. At least 6 characters.</p>
+    <p class="bad" id="door-problem" role="alert" hidden></p>
+    <button class="primary" id="enter-button">Start room</button>
+    <div id="mine" hidden><h2>Your rooms</h2><ul id="my-rooms"></ul></div>
+  </form>
+</main>
+<main id="arrive" class="door" hidden>
+  <div class="card"><h1>Use this device too</h1>
+    <p id="arrive-text">This makes you the same person here as on your other device, with the same rooms.</p>
+    <button class="primary" id="arrive-button">Continue as me</button></div>
+</main>
+<div id="room" hidden>
+  <header>
+    <button id="fold" class="icon" aria-label="People" aria-pressed="true" title="People"><svg width="16" height="13" viewBox="0 0 16 13" fill="none" stroke="currentColor" stroke-width="1.4"><rect x=".7" y=".7" width="14.6" height="11.6" rx="2.4"/><path d="M5.8 1v11"/></svg></button>
+    <h1 id="title"></h1><span id="net" role="status"></span>
+    <button id="copy">Copy room link</button>
+    <button id="show-board" class="icon" aria-label="Board" title="Board"><span id="count"></span><svg width="16" height="13" viewBox="0 0 16 13" fill="none" stroke="currentColor" stroke-width="1.4"><rect x=".7" y=".7" width="14.6" height="11.6" rx="2.4"/><path d="M10.2 1v11"/></svg></button>
+  </header>
+  <aside id="people"><ul id="list"></ul><button id="connect">Connect an agent</button><button id="hold" hidden></button><button id="move">Use another device</button></aside>
+  <section id="talk">
+    <div id="log" tabindex="0" aria-label="Transcript"></div>
+    <div id="asks" aria-live="assertive"></div>
+    <div id="voice" hidden>
+      <button id="mic" type="button">Join voice</button><button id="mute" type="button" hidden>Mute</button>
+      <button id="walkie" type="button" hidden></button><button id="aloud" type="button"></button>
+      <button id="halt" type="button" hidden>Stop agent</button><span id="voice-state" role="status"></span>
+    </div>
+    <form id="type"><input id="text" autocomplete="off" aria-label="Message" placeholder="Message the room"><button class="primary">Send</button></form>
+  </section>
+  <iframe id="board" title="Board" src="/board.html" hidden></iframe>
+</div>
+<dialog id="agent">
+  <h2>Connect an agent</h2>
+  <p>Paste this into Claude Code on the computer the agent should work on. A copy of that session joins the room. It stays on that computer, uses its Claude account, and answers only you.</p>
+  <pre id="command"></pre>
+  <p class="hint">You can also run just the command in a terminal, for a new agent in that folder. It works once, within 15 minutes. Anyone with it can add an agent as you, so keep it to yourself.</p>
+  <div class="row"><button id="agent-close">Close</button><button id="agent-copy" class="primary">Copy message</button></div>
+</dialog>
+<dialog id="device">
+  <h2>Use another device</h2>
+  <p>Open this link on your other phone or computer. You'll be the same person there, and can go into your rooms without a passcode.</p>
+  <pre id="move-link"></pre>
+  <p class="hint">It works once, within ten minutes. Whoever opens it becomes you, so send it only to yourself.</p>
+  <div class="row"><button id="move-close">Close</button><button id="move-copy" class="primary">Copy link</button></div>
+</dialog>
+<script src="/identity.js"></script>
+<script src="/voice.js"></script>
+<script src="/app.js"></script>
+</body></html>

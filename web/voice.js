@@ -1,0 +1,240 @@
+'use strict'
+// Talking and listening. Follows the Mac app: the same rules for where speech starts and ends, how long to
+// wait before sending, and what is worth saying aloud. app.js calls voice.* as things happen in the room.
+const voice = (() => {
+  const keep = (k, d) => (localStorage.getItem('voice:' + k) ?? d) === 'on'
+  let on = false, available = false, muted = false, walkie = keep('walkie', 'off'), aloud = keep('aloud', 'on')
+  let ctx, stream, source, worklet
+  const store = (k, v) => localStorage.setItem('voice:' + k, v ? 'on' : 'off')
+
+  // ---- hearing you: 20 ms blocks ----
+  const PRE = 20, END = 45, LONGEST = 50 * 60, NO_SHOW = 500
+  let pre = [], said = [], floor = 0.004, loud = 0, quiet = 0, voiced = 0, hearing = false
+  let ready = false, openFor = 0, spoke = false, rest = 0, waiting = 0
+  function deafen() { pre = []; said = []; hearing = false; loud = 0; openFor = 0; spoke = false; ready = !walkie }
+  function onBlock(b) {
+    if (!on || muted) return
+    let e = 0
+    for (const s of b) e += s * s
+    const rms = Math.sqrt(e / b.length)
+    openFor++
+    if (!ready) {                                   // a headset sends pure silence until its microphone is on
+      if (rms < 0.00001 && openFor < 120) return
+      ready = true; openFor = 0; tone(); show(); return
+    }
+    const speaking = !!playing
+    let bar = Math.max(0.01, floor * 3.5)
+    if (speaking) bar = Math.max(bar * 1.8, 0.03)   // so what is left of the agent's echo is not you
+    const now = rms > bar
+    if (!hearing) {
+      floor = rms < floor ? floor * 0.9 + rms * 0.1 : Math.min(floor * 1.002 + 1e-6, 0.03)
+      pre.push(b); if (pre.length > PRE) pre.shift()
+      loud = now ? loud + 1 : Math.max(0, loud - 1)
+      if (loud >= (speaking ? 12 : 6)) {
+        hearing = true; said = pre; pre = []; voiced = loud; quiet = 0; loud = 0
+        cutIn(); show()
+      } else { rest++; turn() }
+      return
+    }
+    said.push(b)
+    if (now) { voiced++; quiet = 0 } else quiet++
+    if (quiet >= END || said.length >= LONGEST) finish()
+  }
+  function finish() {
+    const blocks = said, enough = voiced >= 10
+    hearing = false; said = []; loud = 0; rest = 0
+    show()
+    if (enough) { spoke = true; write(wav(blocks, ctx.sampleRate)) }
+  }
+  let order = Promise.resolve()
+  function write(blob) {                            // written down in the order you spoke
+    waiting++
+    const text = fetchText(blob)
+    order = order.then(() => text).then(t => {
+      waiting--
+      rest = 0
+      if (!t) { if (!$('text').value.trim()) spoke = false }
+      else if (/^(please )?mute( me| please| yourself| (the|my) (mic|microphone))?[.!]?$/i.test(t)) setMuted(true)
+      else queue(t)
+      show()
+    }, e => { waiting--; problem(e); show() })
+  }
+  async function fetchText(blob) {
+    const { id } = await (await api('hear', blob)).json()
+    for (;;) {
+      const r = await api('heard/' + id)
+      if (r.status === 200) return (await r.json()).text
+      await new Promise(f => setTimeout(f, 100))
+    }
+  }
+
+  // ---- what you said waits in the box, and goes when you are done and your agents are free ----
+  let queued = false, edited = 0
+  function queue(t) { const b = $('text'), was = b.value.trim(); b.value = was ? was + ' ' + t : t; queued = true; edited = 0 }
+  const patience = t => (/[.?!]$/.test(t.trim()) ? 80 : 180)
+  const busyNow = () => [...busy].some(id => members.get(id)?.owner === me && members.get(id)?.here)
+  setInterval(() => {                               // also runs while the microphone is closed
+    if (queued && muted) rest += 5
+    if (queued && !busyNow() && !hearing && !waiting && rest >= patience($('text').value) && Date.now() - edited > 2000) $('type').requestSubmit()
+    show()
+  }, 100)
+  function turn() {                                 // button to talk: one turn, then the microphone closes
+    if (!walkie || !ready || waiting) return
+    if (spoke ? rest >= patience($('text').value || '.') : openFor >= NO_SHOW) setMuted(true)
+  }
+
+  // ---- speaking ----
+  let playing = null, line = [], pumping = false, era = 0
+  const hushed = new Set()
+  const sayable = t => {
+    t = t.replace(/```[\s\S]*?(```|$)/g, ' ').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/https?:\/\/\S+/g, 'a link').replace(/[*`_#|>[\]]/g, '').replace(/\s+/g, ' ').trim()
+    return /[\p{L}\p{N}]/u.test(t) ? t : ''
+  }
+  function say(agent, text) {
+    if (!available || !aloud || !ctx || hushed.has(agent)) return
+    for (const part of text.split(/(?<=[.!?]["')\]]*)\s+|\n+/)) {
+      const t = sayable(part)
+      for (let i = 0; i < t.length; i += 700) line.push(sound(agent, t.slice(i, i + 700), era))
+    }
+    pump()
+  }
+  async function sound(agent, text, mine) {
+    try {
+      const { id } = await (await api('speak', { agent, text })).json()
+      while (mine === era && ctx) {
+        const r = await api('sound/' + id)
+        if (r.status === 200) return ctx.decodeAudioData(await r.arrayBuffer())
+        await new Promise(f => setTimeout(f, 80))
+      }
+    } catch (e) { if (mine === era) problem(e) }
+  }
+  async function pump() {
+    if (pumping) return
+    pumping = true
+    while (line.length && ctx) {
+      const mine = era, buf = await line.shift()
+      if (!buf || mine !== era || !ctx) continue
+      await new Promise(done => {
+        playing = ctx.createBufferSource(); playing.buffer = buf; playing.connect(ctx.destination); playing.onended = done; playing.start(); show()
+      })
+      playing = null; voice.spoken++; show()
+    }
+    pumping = false; show()
+  }
+  function silence() { era++; line = []; if (playing) playing.stop() }
+  function cutIn() { if (playing || line.length) { silence(); for (const id of busy) hushed.add(id) } }
+  function tone() {
+    const t = ctx.currentTime
+    for (const [i, hz] of [660, 990].entries()) {
+      const o = ctx.createOscillator(), g = ctx.createGain()
+      o.frequency.value = hz; g.gain.setValueAtTime(0, t + i * 0.1); g.gain.linearRampToValueAtTime(0.2, t + i * 0.1 + 0.01); g.gain.linearRampToValueAtTime(0, t + i * 0.1 + 0.1)
+      o.connect(g).connect(ctx.destination); o.start(t + i * 0.1); o.stop(t + i * 0.1 + 0.1)
+    }
+  }
+
+  // ---- the microphone: really closed while you are muted ----
+  let opening = 0
+  function shut() { opening++; if (source) source.disconnect(); if (stream) stream.getTracks().forEach(t => t.stop()); source = stream = undefined }
+  async function open() {
+    const mine = ++opening
+    const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
+    if (mine !== opening || !on || muted) return s.getTracks().forEach(t => t.stop())
+    const old = stream
+    if (source) source.disconnect()
+    stream = s; source = ctx.createMediaStreamSource(s); source.connect(worklet)
+    if (old) old.getTracks().forEach(t => t.stop())
+  }
+  async function setMuted(m) {
+    if (!on || m === muted) return
+    if (m && hearing) finish()                      // stopping in the middle of a sentence still counts as saying it
+    muted = m
+    if (m) { const s = spoke; shut(); deafen(); spoke = s } else { if (walkie) cutIn(); deafen(); try { await open() } catch (e) { muted = true; refused(e) } }
+    show()
+  }
+  const refused = e => problem(e.name === 'NotAllowedError' ? new Error('The browser blocked the microphone. Allow it for this page, then try again.') : e)
+  async function wake() { ctx ||= new AudioContext(); if (ctx.state === 'suspended') await ctx.resume() }
+  async function join() {
+    if (!navigator.mediaDevices) return problem(new Error('This page needs a secure (https) address to use the microphone.'))
+    try {
+      await wake()
+      if (!worklet) {
+        await ctx.audioWorklet.addModule('/mic.js')
+        worklet = new AudioWorkletNode(ctx, 'mic', { numberOfOutputs: 0 })
+        worklet.port.onmessage = e => onBlock(e.data)
+      }
+      on = true; muted = walkie; deafen()
+      if (!muted) await open()
+    } catch (e) { on = false; shut(); refused(e) }
+    show()
+  }
+  function leave() { silence(); on = false; muted = false; shut(); deafen(); show() }
+
+  // ---- what you see ----
+  function state() {
+    if (hearing) return 'Hearing you'
+    if (waiting) return 'Writing that down'
+    if (playing) return 'Speaking'
+    if (queued) return busyNow() ? 'Queued. It sends when your agent finishes, or press Send.' : 'Go on. It sends once you pause.'
+    if (busyNow()) return 'Your agent is working'
+    if (!on) return ''
+    if (muted) return walkie ? 'Press Talk' : "You're muted"
+    return ready ? 'Listening' : 'Wait for the tone'
+  }
+  function show() {
+    $('voice').hidden = !available && !busyNow()
+    for (const id of ['mic', 'aloud']) $(id).hidden = !available
+    $('mic').textContent = on ? 'Leave voice' : 'Join voice'
+    $('mute').hidden = $('walkie').hidden = !on
+    $('mute').textContent = walkie ? (muted ? 'Talk' : 'Done') : muted ? 'Unmute' : 'Mute'
+    $('mute').classList.toggle('primary', on && muted)
+    $('walkie').textContent = `Button to talk: ${walkie ? 'on' : 'off'}`
+    $('aloud').textContent = `Spoken replies: ${aloud ? 'on' : 'off'}`
+    $('halt').hidden = !busyNow()
+    const s = state()
+    if ($('voice-state').textContent !== s) $('voice-state').textContent = s
+    $('voice-state').dataset.state = hearing ? 'hearing' : playing ? 'speaking' : on && !muted && ready ? 'listening' : ''
+  }
+  function init() {
+    $('mic').onclick = () => (on ? leave() : join())
+    $('mute').onclick = () => setMuted(!muted)
+    $('walkie').onclick = () => { walkie = !walkie; store('walkie', walkie); if (on) { ready = !walkie; setMuted(walkie) } show() }
+    $('aloud').onclick = async () => { aloud = !aloud; store('aloud', aloud); if (aloud) await wake(); else silence(); show() }
+    $('halt').onclick = () => { silence(); for (const id of busy) if (members.get(id)?.owner === me) { hushed.add(id); act('stop', id, '').catch(problem) } }
+    $('text').addEventListener('input', () => { edited = Date.now(); if (!$('text').value.trim()) queued = false })
+    // The browser needs one click or key before it may make a sound.
+    for (const t of ['pointerdown', 'keydown']) addEventListener(t, () => { if (aloud && available) wake() }, { once: false, passive: true })
+    let swap
+    navigator.mediaDevices?.addEventListener('devicechange', () => { clearTimeout(swap); swap = setTimeout(() => { if (on && !muted) open().catch(refused) }, 400) })
+    show()
+  }
+  return {
+    init, show, spoken: 0,
+    set available(v) { if (available && !v) leave(); available = v; show() },
+    sent() { queued = false; show() },
+    silence,
+    heard(e, live) {                                // something happened in the room
+      if (e.kind === 'working' || e.kind === 'idle' || e.kind === 'leave') hushed.delete(e.from)
+      if (!live || !e.genuine) return
+      if (e.kind === 'reply') say(e.from, e.text)
+      if (e.kind === 'ask') say(e.from, 'I need your OK on the page.')
+    },
+  }
+
+  function wav(parts, rate) {
+    const RATE = 16000, step = rate / RATE
+    const all = new Float32Array(parts.reduce((n, p) => n + p.length, 0))
+    let o = 0
+    for (const p of parts) { all.set(p, o); o += p.length }
+    const n = Math.floor(all.length / step), v = new DataView(new ArrayBuffer(44 + n * 2))
+    const str = (at, s) => { for (let i = 0; i < s.length; i++) v.setUint8(at + i, s.charCodeAt(i)) }
+    str(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); str(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true)
+    v.setUint32(24, RATE, true); v.setUint32(28, RATE * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, n * 2, true)
+    for (let i = 0; i < n; i++) {
+      const a = Math.floor(i * step), b = Math.max(a + 1, Math.floor((i + 1) * step))
+      let s = 0
+      for (let j = a; j < b; j++) s += all[j]
+      v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, s / (b - a))) * 32767, true)
+    }
+    return new Blob([v], { type: 'audio/wav' })
+  }
+})()
