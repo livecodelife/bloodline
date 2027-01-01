@@ -123,6 +123,18 @@ async function main() {
     await tool(atlas, 'put_card', card); ok('and an update from the agent leaves that alone', (await pages()).pages.join() === 'Board,Looks')
     ok("another's agent can't remove a page with your cards", (await tool(nova, 'edit_pages', { what: 'remove', page: 'Looks' })).isError && (await tool(nova, 'edit_pages', { what: 'move', id: 'draft', to: 'Board' })).isError)
     ok('a name is used once, and one page stays', (await turn({ what: 'add', page: 'looks' })).code === 409 && (await turn({ what: 'remove', page: 'Looks' })).code === 204 && (await turn({ what: 'remove', page: 'Board' })).code === 409 && (await pages()).cards.length === 0)
+    // A picture of a Bleed design, edited and brought back
+    const link = 'https://bleed.build/app#s=' + 'aB3_-'.repeat(8), pic = { id: 'look', title: 'Look', kind: 'image', content: '/tmp/look.png', design: link }
+    const png = Buffer.concat([Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'), Buffer.alloc(80)]), zip = Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.alloc(26), Buffer.from('mimetypeapplication/vnd.bleed.document+zip'), Buffer.alloc(40, 7)])
+    const look = async () => (await pages()).cards.find(c => c.id === 'look'), show = async () => { const r = await tool(atlas, 'put_card', pic); return (await fetch(U + r.content[0].text.match(/\/put\/[0-9a-f]+\/[0-9a-f]+/)[0], { method: 'PUT', body: png })).status }
+    const bring = async (id, body, token) => (await fetch(U + '/api/design/' + id, { method: 'PUT', body, headers: token ? { Authorization: 'Bearer ' + token } : {} })).status
+    ok('a design link goes only to Bleed', (await tool(atlas, 'put_card', { ...pic, design: 'https://evil.example/app#s=' + 'a'.repeat(40) })).isError)
+    ok('a picture can carry its design', [200, 204].includes(await show()) && (await look()).design === link); const shown = (await look()).content.split(':')[1]
+    ok('outsiders and agents cannot bring one back', await bring(shown, zip) === 401 && await bring(shown, zip, atlas.token) === 403 && !(await look()).returned)
+    ok('nor can something that is no design', await bring(shown, png, ana.token) === 415 && await bring(shown, Buffer.from('PK'), ana.token) === 415 && !(await look()).returned)
+    ok('someone in the room can', await bring(shown, zip, ana.token) === 204); const edited = `${U}/take/${R}/${(await look()).returned}`
+    ok('and its agent gets that very file', (await tool(atlas, 'read_board', { id: 'look' })).content[0].text.includes(edited.slice(U.length)) && Buffer.from(await (await fetch(edited)).arrayBuffer()).equals(zip) && await get(`/take/${R}/${shown}`) === 404)
+    await show(); ok('a new picture ends that, and the old one takes no more', (await look()).returned === '' && await get(edited.slice(U.length)) === 404 && await bring(shown, zip, ana.token) === 404)
     const room = (await tool(nova, 'read_room')).content[0].text; ok('agents can read the room', room.includes('Sam: what is left?') && !room.includes('rm x'))
     const again = await agent(sam, 'Atlas'); ok('an agent coming back keeps its place', again.id === atlas.id && (await go('/api/room', undefined, atlas.token)).code === 401)
     // Removing an agent
