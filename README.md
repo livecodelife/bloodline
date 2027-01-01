@@ -99,10 +99,11 @@ go on the computer the agent works on:
 
 Or ask your agent for a design, a film or a sound: it offers to install them, and does so only if you agree.
 
-- It works on a Mac with Apple silicon, or on Linux on x86_64. It takes about 750 MB.
+- It works on a Mac with Apple silicon, or on Linux on x86_64. It takes about 2 GB: 120 MB for
+  designs, 700 MB for films and 1.3 GB for sound.
 - For only some of them, end the line with `| bash -s --` and one or more of `--designs`, `--films` and `--sound`.
-- Films and sound need Apple's command line tools on a Mac. On Linux, sound needs `git`, `clang` and `lld`, and films need
-  [more packages](https://github.com/anomalyco/bloodshot/blob/main/docs/setup.md#linux-headless).
+- Films and sound need Apple's command line tools on a Mac. On Linux they need more packages, and the line tells you
+  which. Without a graphics card, films render slowly there.
 - Run the line again to update. `| bash -s -- --remove` takes them away.
 
 ### Voice

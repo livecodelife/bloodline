@@ -20,6 +20,7 @@ main() {
     case "$(readlink "$LINK" 2>/dev/null)" in "$TO/"*) rm "$LINK" ;; esac
     rm -f "$GUIDE"
     aside "$TO"
+    echo "It still takes up space until you delete it there."
     exit 0
   fi
   case "$(uname -sm)" in
@@ -27,8 +28,9 @@ main() {
     "Linux x86_64") KIND=linux-x64 ;;
     *) echo "These come for Macs with Apple silicon and for Linux on x86_64, not for $(uname -sm)." >&2; exit 1 ;;
   esac
-  for A in curl jq tar; do command -v "$A" >/dev/null || { echo "$A is not installed on this computer." >&2; exit 1; }; done
-  mkdir -p "$TO" "$(dirname "$GUIDE")"
+  A="$(missing curl jq tar)"
+  [ -z "$A" ] || { echo "First install:$A" >&2; exit 1; }
+  mkdir -p "$TO" "$(dirname "$GUIDE")"; mkdir -p -m 700 "$TO/cache"
   TMP="$(mktemp -d)"; trap 'rm -r "${TMP:?}"' EXIT
   if [ -n "$DO_BLEED" ] && ! ( set -e; bleed ); then BAD="$BAD Bleed"; fi
   if [ -n "$DO_FILMS" ] && ! ( set -e; films ); then BAD="$BAD Bloodshot"; fi
@@ -38,6 +40,7 @@ main() {
   say "Ready. Agents on this computer can use them now; no restart is needed."
 }
 say() { echo; echo "== $*"; }
+missing() { local A; for A in "$@"; do command -v "$A" >/dev/null || printf ' %s' "$A"; done; }
 sum() { if command -v shasum >/dev/null; then shasum -a 256 "$1"; else sha256sum "$1"; fi | cut -d' ' -f1; }
 get() {                                              # goes on where it was when a download stalls
   local N
@@ -56,7 +59,7 @@ aside() {                                            # never deletes: films some
 # The steps are joined with && because bash does not stop at errors inside a condition.
 bleed() {
   local URL SUM VER NEW="$TMP/bleed"
-  say "Bleed, for designs (about 60 MB to download)"
+  say "Bleed, for designs (about 120 MB in the end)"
   get https://anoma.ly/release/bleed/desktop/stable.json "$TMP/bleed.json" &&
   VER="$(jq -er .release.version "$TMP/bleed.json")" &&
   URL="$(jq -er --arg k "$KIND" '.release.targets[$k].url' "$TMP/bleed.json")" &&
@@ -79,34 +82,61 @@ bleed() {
   if [ ! -e "$LINK" ] && [ ! -L "$LINK" ] || [[ "$(readlink "$LINK")" == "$TO/"* ]]; then mkdir -p "$(dirname "$LINK")" && ln -sfn "$TO/bleed/bleed" "$LINK"; fi
   echo "Bleed $VER."
 }
-# Films are written in code and built, so this is Bloodshot's source and the compiler it wants. The compiler stays in
-# its folder. Each version has its own, since films are made in there.
+# Films and sound are written in code and built, so these are the sources and the compilers they want. Each version has
+# its own folder, since films and music are made in there. What is built along the way stays in $TO/cache.
 films() {
-  local HERE="$TO/bloodshot-$FILMS" NEW="$TMP/films"
-  say "Bloodshot, for films (about 300 MB in the end)"
+  local HERE="$TO/bloodshot-$FILMS" NEW="$TMP/films" CC="" C WGPU="$TO/wgpu-29"
+  say "Bloodshot, for films (about 700 MB in the end)"
   if [ -f "$HERE/ready" ]; then echo "Bloodshot $FILMS is here already."; return 0; fi
-  if [ "$KIND" = macos-arm64 ] && ! xcode-select -p >/dev/null 2>&1; then echo "It needs Apple's command line tools. Run: xcode-select --install" >&2; return 1; fi
+  if [ "$KIND" = macos-arm64 ]; then apple || return 1
+  else
+    for C in clang clang-22 clang-21 clang-20 clang-19; do if embeds "$C"; then CC="$(command -v "$C")"; break; fi; done
+    if [ -z "$CC" ] || [ -n "$(missing ffmpeg unzip)" ]; then needs; return 1; fi
+    if [ ! -f "$WGPU/include/webgpu/webgpu.h" ]; then
+      get https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip "$TMP/wgpu.zip" &&
+      whole "$TMP/wgpu.zip" 95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a wgpu-native && unzip -q "$TMP/wgpu.zip" -d "$TMP/wgpu" && mv "$TMP/wgpu" "$WGPU" || return 1
+    fi
+  fi
   if [ -d "$HERE" ]; then aside "$HERE"; fi
   mkdir "$NEW" && get "https://github.com/anomalyco/bloodshot/releases/download/v$FILMS/bloodshot-source-$FILMS.tar.gz" "$TMP/films.tgz" && whole "$TMP/films.tgz" "$FILMS_SUM" Bloodshot &&
-  tar -xzf "$TMP/films.tgz" --no-same-owner -C "$NEW" && mv "$NEW/bloodshot-$FILMS" "$HERE" && cd "$HERE" && ./scripts/bloodshot setup --no-oidn || return 1
-  echo "Trying it with a short film. The first time takes a minute or so."
-  if ! ./scripts/bloodshot verify copper_relay > "$TMP/films.log" 2>&1; then
-    tail -5 "$TMP/films.log" >&2
-    if [ "$KIND" = linux-x64 ]; then echo "On Linux it needs more packages first: https://github.com/anomalyco/bloodshot/blob/main/docs/setup.md#linux-headless" >&2; fi
+  tar -xzf "$TMP/films.tgz" --no-same-owner -C "$NEW" && mv "$NEW/bloodshot-$FILMS" "$HERE" && cd "$HERE" || return 1
+  {
+    printf '#!/bin/bash\n# Bloodshot with what it needs on this computer.\nexport BLOOD_CACHE_DIR=%q\n' "$TO/cache"
+    [ -z "$CC" ] || printf 'export BLOOD_CC=%q WGPU_HOME=%q\n' "$CC" "$WGPU"
+    printf 'exec %q "$@"\n' "$HERE/scripts/bloodshot"
+  } > bloodshot && chmod +x bloodshot || return 1
+  echo "Setting it up and trying it with a short film. This takes a minute or two."
+  if ! { ./bloodshot setup --no-oidn && ./bloodshot verify copper_relay && ./bloodshot frame copper_relay f90 "$TMP/still.png" && [ -s "$TMP/still.png" ]; } > "$TMP/films.log" 2>&1; then
+    tail -8 "$TMP/films.log" >&2
+    [ "$KIND" = macos-arm64 ] || needs
+    cd "$TO" && rm -r "${HERE:?}"                    # just unpacked, so nobody made anything in it
     return 1
   fi
   touch ready && echo "Bloodshot $FILMS."
 }
-# The same for sound: its source, and a compiler of its own version.
+apple() { xcode-select -p >/dev/null 2>&1 || { echo "It needs Apple's command line tools. Run: xcode-select --install" >&2; return 1; }; }
+embeds() { command -v "$1" >/dev/null && printf '#ifndef __has_embed\n#error\n#endif\n' | "$1" -std=c23 -x c -fsyntax-only - 2>/dev/null; }
+needs() {
+  cat >&2 <<'N'
+
+Films need more on Linux. On Ubuntu 24.04 this is enough; then run this again:
+  sudo apt-get install clang-19 ffmpeg unzip libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libpng-dev \
+    zlib1g-dev libcairo2-dev libfreetype-dev libfontconfig-dev libharfbuzz-dev libfribidi-dev libexif-dev \
+    libglu1-mesa-dev libicu-dev libwayland-dev libxcb1-dev libxkbcommon-dev mesa-vulkan-drivers libvulkan1 fonts-noto-core
+For others: https://github.com/anomalyco/bloodshot/blob/main/docs/setup.md#linux-headless
+N
+}
 sound() {
   local HERE="$TO/blood-sound-$SOUND" BIN="$TO/blood-$BLOOD" NEW="$TMP/sound" K S
-  say "blood-sound, for music and sound effects (about 350 MB in the end)"
+  say "blood-sound, for music and sound effects (about 1.3 GB in the end)"
   if [ -f "$HERE/ready" ]; then echo "blood-sound $SOUND is here already."; return 0; fi
-  if [ "$KIND" = macos-arm64 ] && ! xcode-select -p >/dev/null 2>&1; then echo "It needs Apple's command line tools. Run: xcode-select --install" >&2; return 1; fi
-  for K in git clang; do command -v "$K" >/dev/null || { echo "$K is not installed on this computer." >&2; return 1; }; done
-  if [ "$KIND" = linux-x64 ] && ! command -v ld.lld >/dev/null; then echo "lld is not installed on this computer." >&2; return 1; fi
-  if [ "$KIND" = macos-arm64 ]; then K=macos-arm64 S=302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed
-  else K=linux-x86_64 S=634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab; fi
+  if [ "$KIND" = macos-arm64 ]; then
+    apple || return 1
+    K=macos-arm64 S=302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed
+  else
+    if [ -n "$(missing git clang ld.lld)" ]; then echo "First install git, clang and lld. On Ubuntu: sudo apt-get install git clang lld" >&2; return 1; fi
+    K=linux-x86_64 S=634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
+  fi
   if [ ! -x "$BIN/blood" ]; then
     mkdir "$TMP/blood" && get "https://github.com/anomalyco/blood/releases/download/v$BLOOD/blood-$BLOOD-$K.tar.gz" "$TMP/blood.tgz" && whole "$TMP/blood.tgz" "$S" "The compiler" &&
     tar -xzf "$TMP/blood.tgz" --no-same-owner -C "$TMP/blood" && mv "$TMP/blood" "$BIN" || return 1
@@ -115,9 +145,13 @@ sound() {
   git clone -q --depth 1 --branch "v$SOUND" https://github.com/anomalyco/blood-sound "$NEW" 2>/dev/null || { echo "blood-sound could not be downloaded." >&2; return 1; }
   [ "$(git -C "$NEW" rev-parse HEAD)" = "$SOUND_COMMIT" ] || { echo "blood-sound is not the version this expects, so it was not installed." >&2; return 1; }
   mv "$NEW" "$HERE" && cd "$HERE" || return 1
-  printf '#!/bin/bash\n# blood-sound with the compiler it wants. It writes files and never plays anything.\nBLOOD_BIN=%q exec %q "$@"\n' "$BIN/blood" "$HERE/scripts/sounds" > sounds && chmod +x sounds || return 1
+  printf '#!/bin/bash\n# blood-sound with the compiler it wants. It writes files and never plays anything.\nexport BLOOD_CACHE_DIR=%q BLOOD_BIN=%q\nexec %q "$@"\n' "$TO/cache" "$BIN/blood" "$HERE/scripts/sounds" > sounds && chmod +x sounds || return 1
   echo "Trying it with a short sound. The first time takes a minute or so."
-  if ! ./sounds sfx cinematic_boom "$TMP/boom.wav" --seed 42 > "$TMP/sound.log" 2>&1 || [ ! -s "$TMP/boom.wav" ]; then tail -5 "$TMP/sound.log" >&2; return 1; fi
+  if ! ./sounds sfx cinematic_boom "$TMP/boom.wav" --seed 42 > "$TMP/sound.log" 2>&1 || [ ! -s "$TMP/boom.wav" ]; then
+    tail -8 "$TMP/sound.log" >&2
+    cd "$TO" && rm -r "${HERE:?}"
+    return 1
+  fi
   touch ready && echo "blood-sound $SOUND."
 }
 guide() {
@@ -136,6 +170,7 @@ guide() {
 - In short: \`bleed new x.bleed\`, edit with \`bleed --file x.bleed exec …\`, look at it with \`bleed --file x.bleed render -o x.png\`
 - To show it: put_card with kind image and the PNG. To let people edit it from the card, give design the link from
   \`bleed share x.bleed --mode snapshot\`. The whole design is in that link.
+- Text looks right only with Chrome or Chromium here. If render says it used the cpu, set BLEED_CHROME to one's path.
 - Keep designs in the folder you work in, not in Bleed's.
 B
     fi
@@ -145,7 +180,7 @@ B
 
 ## Films: Bloodshot
 
-- Its folder: $F. Run its commands from there, as ./scripts/bloodshot
+- Its folder: $F. Run its commands from there, as ./bloodshot where its guide says ./scripts/bloodshot
 - How to work with it, worth reading first: $F/skills/bloodshot/SKILL.md, then references/first-film.md beside it
 - It is set up already. A new film goes in src/examples/flagship in that folder; keep a copy with your own work.
 - Look at stills before you render a whole film.
