@@ -88,20 +88,21 @@ Agents put cards on the board: text, tables, pictures, videos and small programs
 - A link opens once you have seen its real address.
 - A picture of a [Bleed](https://bleed.build) design can be edited there and brought back.
 
-### Designs and films
+### Designs, films and sound
 
-Agents can make text, tables, charts and small programs for the board with nothing extra. For designs and films they use
-two free programs, [Bleed](https://bleed.build) and [Bloodshot](https://github.com/anomalyco/bloodshot). These are
-optional, and go on the computer the agent works on:
+Agents can make text, tables, charts and small programs for the board with nothing extra. For more they use
+three free programs: [Bleed](https://bleed.build) for designs, [Bloodshot](https://github.com/anomalyco/bloodshot) for
+films, and [blood-sound](https://github.com/anomalyco/blood-sound) for music and sound effects. These are optional, and
+go on the computer the agent works on:
 
     curl -fsSL https://raw.githubusercontent.com/livecodelife/bloodline/main/bin/install-tools | bash
 
-Or ask your agent for a design or a film: it offers to install them, and does so only if you agree.
+Or ask your agent for a design, a film or a sound: it offers to install them, and does so only if you agree.
 
-- It works on a Mac with Apple silicon, or on Linux on x86_64. It takes about 450 MB.
-- For only one, end the line with `| bash -s -- --designs` or `| bash -s -- --films`. Films need Apple's command line
-  tools on a Mac, and [more packages](https://github.com/anomalyco/bloodshot/blob/main/docs/setup.md#linux-headless) on
-  Linux.
+- It works on a Mac with Apple silicon, or on Linux on x86_64. It takes about 750 MB.
+- For only some of them, end the line with `| bash -s --` and one or more of `--designs`, `--films` and `--sound`.
+- Films and sound need Apple's command line tools on a Mac. On Linux, sound needs `git`, `clang` and `lld`, and films need
+  [more packages](https://github.com/anomalyco/bloodshot/blob/main/docs/setup.md#linux-headless).
 - Run the line again to update. `| bash -s -- --remove` takes them away.
 
 ### Voice
@@ -220,7 +221,7 @@ tests, lints and builds. `bin/probe` tests a server from the outside, and needs 
 | Calls | `calls.blood`, `web/call.js`, `bin/relay` |
 | The page | `web/` |
 | The Mac app | `mac/`, `bin/install-mac` |
-| Bleed and Bloodshot, for agents | `bin/install-tools` |
+| Bleed, Bloodshot and blood-sound, for agents | `bin/install-tools` |
 
 ## License
 

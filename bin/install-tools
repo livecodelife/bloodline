@@ -1,17 +1,19 @@
 #!/bin/bash
-# Install what agents use to make designs and films for the board: Bleed and Bloodshot, both free, by Anomaly.
+# Install what agents use to make designs, films and sound: Bleed, Bloodshot and blood-sound, all free, by Anomaly.
 # Bloodline works without them. Nothing here needs an administrator.
 #   curl -fsSL https://raw.githubusercontent.com/livecodelife/bloodline/main/bin/install-tools | bash
-# Add  -s -- --designs  for Bleed alone, or  -s -- --films  for Bloodshot alone.
-#      -s -- --remove   to take both away again.
+# For only some of them, add  -s --  and one or more of  --designs  --films  --sound.
+# Add  -s -- --remove  to take them all away again.
 # They go in ~/.local/share/bloodline-tools. ~/.bloodline/making.md tells agents where they are.
 set -euo pipefail
 FILMS=0.1.2 FILMS_SUM=3350e29dd86c7c7e4d391fabbb42e72ea6ca8f00aa669e46ac9803235e03cd3a      # Bloodshot's source release
+SOUND=0.3.0 SOUND_COMMIT=5baacd6ea3c660ea42fb451b1aac41c386c4b39c                             # blood-sound's release
+BLOOD=0.0.30                                         # the compiler blood-sound wants
 BLEED_TEAM=9G68SMNHEU                                # who signs Bleed for the Mac
 main() {
-  local A DO_BLEED="" DO_FILMS="" REMOVE="" KIND BAD=""
-  for A in "$@"; do case "$A" in --designs) DO_BLEED=1 ;; --films) DO_FILMS=1 ;; --remove) REMOVE=1 ;; *) echo "Unknown option $A" >&2; exit 2 ;; esac; done
-  [ -n "$DO_BLEED$DO_FILMS" ] || { DO_BLEED=1; DO_FILMS=1; }
+  local A DO_BLEED="" DO_FILMS="" DO_SOUND="" REMOVE="" KIND BAD=""
+  for A in "$@"; do case "$A" in --designs) DO_BLEED=1 ;; --films) DO_FILMS=1 ;; --sound) DO_SOUND=1 ;; --remove) REMOVE=1 ;; *) echo "Unknown option $A" >&2; exit 2 ;; esac; done
+  [ -n "$DO_BLEED$DO_FILMS$DO_SOUND" ] || { DO_BLEED=1; DO_FILMS=1; DO_SOUND=1; }
   TO="${BLOODLINE_TOOLS:-$HOME/.local/share/bloodline-tools}" GUIDE="${BLOODLINE_MAKING:-$HOME/.bloodline/making.md}" LINK="$HOME/.local/bin/bleed"
   if [ -n "$REMOVE" ]; then
     [ -d "$TO" ] || { echo "They are not installed."; exit 0; }
@@ -23,13 +25,14 @@ main() {
   case "$(uname -sm)" in
     "Darwin arm64") KIND=macos-arm64 ;;
     "Linux x86_64") KIND=linux-x64 ;;
-    *) echo "Bleed and Bloodshot come for Macs with Apple silicon and for Linux on x86_64, not for $(uname -sm)." >&2; exit 1 ;;
+    *) echo "These come for Macs with Apple silicon and for Linux on x86_64, not for $(uname -sm)." >&2; exit 1 ;;
   esac
   for A in curl jq tar; do command -v "$A" >/dev/null || { echo "$A is not installed on this computer." >&2; exit 1; }; done
   mkdir -p "$TO" "$(dirname "$GUIDE")"
   TMP="$(mktemp -d)"; trap 'rm -r "${TMP:?}"' EXIT
   if [ -n "$DO_BLEED" ] && ! ( set -e; bleed ); then BAD="$BAD Bleed"; fi
   if [ -n "$DO_FILMS" ] && ! ( set -e; films ); then BAD="$BAD Bloodshot"; fi
+  if [ -n "$DO_SOUND" ] && ! ( set -e; sound ); then BAD="$BAD blood-sound"; fi
   guide
   [ -z "$BAD" ] || { echo; echo "Not installed:$BAD. Run this again to retry." >&2; exit 1; }
   say "Ready. Agents on this computer can use them now; no restart is needed."
@@ -94,10 +97,33 @@ films() {
   fi
   touch ready && echo "Bloodshot $FILMS."
 }
+# The same for sound: its source, and a compiler of its own version.
+sound() {
+  local HERE="$TO/blood-sound-$SOUND" BIN="$TO/blood-$BLOOD" NEW="$TMP/sound" K S
+  say "blood-sound, for music and sound effects (about 350 MB in the end)"
+  if [ -f "$HERE/ready" ]; then echo "blood-sound $SOUND is here already."; return 0; fi
+  if [ "$KIND" = macos-arm64 ] && ! xcode-select -p >/dev/null 2>&1; then echo "It needs Apple's command line tools. Run: xcode-select --install" >&2; return 1; fi
+  for K in git clang; do command -v "$K" >/dev/null || { echo "$K is not installed on this computer." >&2; return 1; }; done
+  if [ "$KIND" = linux-x64 ] && ! command -v ld.lld >/dev/null; then echo "lld is not installed on this computer." >&2; return 1; fi
+  if [ "$KIND" = macos-arm64 ]; then K=macos-arm64 S=302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed
+  else K=linux-x86_64 S=634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab; fi
+  if [ ! -x "$BIN/blood" ]; then
+    mkdir "$TMP/blood" && get "https://github.com/anomalyco/blood/releases/download/v$BLOOD/blood-$BLOOD-$K.tar.gz" "$TMP/blood.tgz" && whole "$TMP/blood.tgz" "$S" "The compiler" &&
+    tar -xzf "$TMP/blood.tgz" --no-same-owner -C "$TMP/blood" && mv "$TMP/blood" "$BIN" || return 1
+  fi
+  if [ -d "$HERE" ]; then aside "$HERE"; fi
+  git clone -q --depth 1 --branch "v$SOUND" https://github.com/anomalyco/blood-sound "$NEW" 2>/dev/null || { echo "blood-sound could not be downloaded." >&2; return 1; }
+  [ "$(git -C "$NEW" rev-parse HEAD)" = "$SOUND_COMMIT" ] || { echo "blood-sound is not the version this expects, so it was not installed." >&2; return 1; }
+  mv "$NEW" "$HERE" && cd "$HERE" || return 1
+  printf '#!/bin/bash\n# blood-sound with the compiler it wants. It writes files and never plays anything.\nBLOOD_BIN=%q exec %q "$@"\n' "$BIN/blood" "$HERE/scripts/sounds" > sounds && chmod +x sounds || return 1
+  echo "Trying it with a short sound. The first time takes a minute or so."
+  if ! ./sounds sfx cinematic_boom "$TMP/boom.wav" --seed 42 > "$TMP/sound.log" 2>&1 || [ ! -s "$TMP/boom.wav" ]; then tail -5 "$TMP/sound.log" >&2; return 1; fi
+  touch ready && echo "blood-sound $SOUND."
+}
 guide() {
   local D F
   {
-    echo "# Making designs and films on this computer"
+    echo "# Making designs, films and sound on this computer"
     echo
     echo "For agents in Bloodline. Written by install-tools, which writes it anew each time."
     if [ -f "$TO/bleed/version" ]; then
@@ -124,6 +150,20 @@ B
 - It is set up already. A new film goes in src/examples/flagship in that folder; keep a copy with your own work.
 - Look at stills before you render a whole film.
 - To show it: put_card with kind video and the MP4, up to 30 MB.
+B
+    fi
+    F=""; for D in "$TO"/blood-sound-*/ready; do [ ! -f "$D" ] || F="$(dirname "$D")"; done
+    if [ -n "$F" ]; then
+      cat <<B
+
+## Music and sound effects: blood-sound
+
+- Its folder: $F. Run its commands from there, as ./sounds where its guide says ./scripts/sounds
+- How to work with it, worth reading first: $F/skills/blood-sound/SKILL.md
+- It writes WAV files and never plays them. You cannot hear them either, so say that, and let a person judge the sound.
+- Keep a copy of what you make with your own work.
+- To show it: under a film, or a short one in an html card, as an audio element with controls and the sound as a data
+  address. The card must stay under 400 KB, so make it an M4A or MP3 first. Otherwise tell your owner where the file is.
 B
     fi
   } > "$GUIDE"

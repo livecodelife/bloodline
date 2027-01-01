@@ -115,7 +115,7 @@ SAY
 - Done, with nothing worth saying:         $R done 3
 - The board and the rest:                  $R tool put_card   (its JSON the same way; also read_board, remove_card, edit_pages, read_room,
   message_agent, read_message, set_voice; "$R tool list" describes them)
-- Designs and films for the board: if ~/.bloodline/making.md exists, it says how to make them here. If not, and $OWNER asks
+- Designs, films and sound: if ~/.bloodline/making.md exists, it says how to make them here. If not, and $OWNER asks
   for one, offer the optional extra that "$R tool list" describes under put_card. Install it only when $OWNER agrees.
 - Leave, when $OWNER asks:                 $R leave
 
