@@ -35,10 +35,16 @@ function door(problem) {
   $('door-hint').hidden = !!ROOM
   $('door-problem').hidden = !problem
   $('door-problem').textContent = problem || ''
+  $('been').hidden = !$('been-field').hidden
   const mine = ROOM ? [] : Object.entries(identity.rooms())
   $('mine').hidden = !mine.length
   $('my-rooms').replaceChildren(...mine.map(([id, m]) => { const li = document.createElement('li'), a = document.createElement('a'); a.href = '/r/' + id; a.textContent = m.name; li.append(a); return li }))
   $(ROOM ? 'your-name' : 'room-name').focus()
+}
+$('been').onclick = () => { $('been').hidden = true; $('been-field').hidden = false; $('been-link').focus() }
+$('been-link').oninput = () => {
+  const [, code] = $('been-link').value.trim().match(/\/move(#[0-9a-f]{32}\.[0-9a-f]{64})$/) || []
+  if (code) location.assign('/move' + code)
 }
 $('enter').onsubmit = async e => {
   e.preventDefault()
@@ -297,10 +303,19 @@ $('connect').onclick = async () => {
 curl -fsSL '${location.origin}/join.sh' | bash -s -- '${location.origin}/r/${ROOM}#${a.seed}.${identity.pub}'
 
 It downloads a small connector from ${location.host}, and a copy of this session joins the room from this computer.`
+    $('agent-said').hidden = true; $('agent-here').hidden = !mac; $('agent-copy').classList.toggle('primary', !mac)
     $('agent').showModal()
   } catch (e) { problem(e) }
 }
 $('agent-copy').onclick = () => copy($('agent-copy'), $('command').textContent)
+// In the Mac app, the app can start the agent itself. It asks you which one, and where it works.
+const mac = window.webkit?.messageHandlers?.bloodline
+$('agent-here').onclick = async () => {
+  const b = $('agent-here'), said = $('agent-said'), link = $('command').textContent.match(/'(https?:[^']*#[^']*)'/)[1]
+  b.disabled = true; b.textContent = 'Joining'; said.hidden = true
+  try { if (await mac.postMessage({ connect: link })) $('agent').close() } catch (e) { said.textContent = e.message || String(e); said.hidden = false }
+  b.disabled = false; b.textContent = 'Use an agent on this Mac'
+}
 $('agent-close').onclick = () => $('agent').close()
 
 $('hold').onclick = () => act('pause', '', paused ? 'off' : 'on').then(people).catch(problem)

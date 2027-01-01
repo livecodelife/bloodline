@@ -15,6 +15,8 @@
     <p class="hint" id="door-hint">People need the room's link and this passcode to come in. At least 6 characters.</p>
     <p class="bad" id="door-problem" role="alert" hidden></p>
     <button class="primary" id="enter-button">Start room</button>
+    <button id="been" type="button" class="link">I use Bloodline on another device</button>
+    <label id="been-field" hidden>On that device, press Use another device in a room, and paste the link here<input id="been-link" autocomplete="off" placeholder="https://"></label>
     <div id="mine" hidden><h2>Your rooms</h2><ul id="my-rooms"></ul></div>
   </form>
 </main>
@@ -50,7 +52,8 @@
   <p>Paste this into Claude Code on the computer the agent should work on. A copy of that session joins the room. It stays on that computer, uses its Claude account, and answers only you.</p>
   <pre id="command"></pre>
   <p class="hint">You can also run just the command in a terminal, for a new agent in that folder. It works once, within 15 minutes. Anyone with it can add an agent as you, so keep it to yourself.</p>
-  <div class="row"><button id="agent-close">Close</button><button id="agent-copy" class="primary">Copy message</button></div>
+  <p class="bad" id="agent-said" role="status" hidden></p>
+  <div class="row"><button id="agent-close">Close</button><button id="agent-copy" class="primary">Copy message</button><button id="agent-here" class="primary" hidden>Use an agent on this Mac</button></div>
 </dialog>
 <dialog id="device">
   <h2>Use another device</h2>
