@@ -191,6 +191,7 @@ fn connect(b: Connect) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys
     record(b.room, event("join", all.all[place], ""))?
     save(b.room, "invites.json", left)?
     let e = admit(b.room, move all, place)?
+    std.sys.Fs.write_atomic(at(b.room, "seen-${e.id}"), std.bytes.of_str(""))?
     http.Response.json(200, Connected { room: e.room.clone(), id: e.id.clone(), token: e.token.clone(), owner: owner, owner_pub: owner_pub, owner_name: owner_name, room_name: r.name.clone(), after: end_of(b.room) })
 }
 

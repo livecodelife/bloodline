@@ -92,18 +92,26 @@ priv fn person_act(c: Caller, a: Act) -> http.Response needs { std.sys.Env, std.
             if a.text.trim().is_empty() { return http.Response.no_content() }
             if a.text.len() > 20_000 { return no(413, "That message is too long.") }
             let here: Vec<str> = Vec.new()
-            for m in all.all { if fresh(at(c.room, "seen-${m.id}"), 15_000) { here.push(m.id.clone()) } }
-            let order = meant_for(all, c.who.id, a.text, here, said_lately(c.room)?, company(c, all))
+            let away: Vec<str> = Vec.new()
+            for m in all.all {
+                if fresh(at(c.room, "seen-${m.id}"), 15_000) { here.push(m.id.clone()) } else if reachable(c.room, m.id) { away.push(m.id.clone()) }
+            }
+            let alone = !company(c, all)
+            let with = talking_with(all, c.who.id, said_lately(c.room)?, !alone)
+            let order = meant_for(all, c.who.id, a.text, here, away, with, !alone)
             for id in order { if e.to.len() == 0 { e.to.push(id.clone()) } else { e.next.push(id.clone()) } }
             if e.next.len() > 0 { take_turns(c.room, e)? }
+            let first = if e.to.len() > 0 { e.to[0].clone() } else { "" }
             record(c.room, move e)?
-            for id in tagged(all, a.text) {
+            let tags = tagged(all, a.text)
+            if tags.len() == 0 && !with.is_empty() { tags.push(with.clone()) }
+            for id in tags {
                 let m = match find(all, id) { .Some(m) => m, .None => continue }
-                if !m.agent || (has(order, id) && has(here, id)) { continue }
+                // Those whose turn comes later are looked for then.
+                if !m.agent || has(here, id) && has(order, id) || has(order, id) && id != first { continue }
                 let owner = match find(all, m.owner) { .Some(o) => o.name, .None => "its owner" }
-                let n = event("note", c.who, if m.owner == c.who.id || m.open { "${m.name} is not connected right now." } else { "${m.name} only answers ${owner}." })
-                n.only = [c.who.id.clone()]
-                record(c.room, move n)?
+                let mine = m.owner == c.who.id || m.open
+                whisper(c.room, c.who, if has(order, id) { "${m.name} is not connected right now. ${AWAY}" } else if m.gone || mine { "${m.name} has left, so nobody got that. Type @ to pick who it is for." } else { "${m.name} only answers ${owner}." })?
             }
         }
         "answer" | "stop" => {
@@ -150,7 +158,7 @@ priv fn agent_act(c: Caller, a: Act) -> http.Response needs { std.sys.Env, std.s
         _ => return no(400, "Unknown kind.")
     }
     record(c.room, move e)?
-    move_on(c.room, c.who.id, a.kind)?
+    move_on(c.room, Done { agent: c.who.id.clone(), kind: a.kind.clone(), target: a.target.clone() })?
     if a.kind == "leave" { std.sys.Fs.remove(at(c.room, "seen-${c.who.id}")) ?? () }
     if a.kind == "tell" && talked(c.room)? >= MOST_TALK {
         record(c.room, event("note", c.who, "Agents have sent each other ${MOST_TALK} messages, so they are waiting. Say anything to let them go on."))?

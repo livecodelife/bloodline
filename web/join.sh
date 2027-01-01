@@ -85,13 +85,14 @@ What arrives
 - Lines starting with ! come from the follower itself.
 
 Answering
-- Say it with this, where the last line stands alone at the start of its line:
-$R say <<'SAY'
+- Answer message 3 with this, where the last line stands alone at the start of its line:
+$R say 3 <<'SAY'
 your words
 SAY
-  Every message needs one say when you are done with it, since others may be waiting for their turn.
+  The number says which message you are done with, and those before it. Every message needs that, since other agents
+  may be waiting for their turn. Leave it out only for words that answer nothing, such as your hello.
 - Say something first and go on working:   $R say --more   (the same way)
-- Done, with nothing worth saying:         $R done
+- Done, with nothing worth saying:         $R done 3
 - The board and the rest:                  $R tool put_card   (its JSON the same way; also read_board, remove_card, edit_pages, read_room,
   message_agent, read_message; "$R tool list" describes them)
 - Leave, when $OWNER asks:                 $R leave

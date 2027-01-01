@@ -1,8 +1,8 @@
 #!/bin/bash
 # How a Claude Code session takes part in a Bloodline room, as itself. join.sh installs it and says how to use it.
 #   room ID follow                 print what is for this session, one message a line, until it ends
-#   room ID say [--more] [TEXT]    say something in the room (or give the text on standard input)
-#   room ID done                   finished, with nothing to say
+#   room ID say [--more] [N]       say what is on standard input, and be done with message N and those before it
+#   room ID done [N]               be done with nothing to say; without N, with everything
 #   room ID read N                 a message in full
 #   room ID tool NAME [JSON]       the room's other tools; the JSON may come on standard input
 #   room ID leave                  leave the room
@@ -21,19 +21,36 @@ did() { jq -nc "$@" >> "$DIR/agent.jsonl"; }
 warn() { following || echo "Nobody is following the room, so this goes out once you run: $0 $ID follow (with your Monitor tool)"; }
 
 show() {                                             # one handed-over message, on one line
-  local N FULL TEXT
+  local N U FULL TEXT
   case "$(jq -r .type <<<"$1")" in
     user) ;;
     control_request) echo "! $OWNER pressed Stop. Stop what you are doing for the room, then run: $0 $ID done"; return ;;
     *) return ;;
   esac
-  N=$(( $(cat "$DIR/count" 2>/dev/null || echo 0) + 1 )); echo "$N" > "$DIR/count"
+  U="$(jq -r '.uuid // ""' <<<"$1")"
+  if [ -n "$U" ] && grep -qxF "$U" "$DIR/ids" 2>/dev/null; then took "$U"; return; fi      # shown before it was stopped
+  echo "${U:--}" >> "$DIR/ids"; N="$(count)"
   FULL="$(jq -r '.message.content | if type == "string" then . else map(.text) | join("\n") end' <<<"$1")"
   printf '%s\n' "$FULL" > "$DIR/$N.txt"
   TEXT="$(jq -r '(.message.content | if type == "string" then [.] else map(.text) end) | map(gsub("[\\r\\n]+"; " ⏎ ")) | if length > 1 then .[1] + "   [" + .[0] + "]" else .[0] end' <<<"$1")"
   if [ "${#TEXT}" -gt 1800 ]; then TEXT="${TEXT:0:1800} (cut short; all of it: $0 $ID read $N)"; fi
   echo "[$N] $TEXT"
-  did '{type: "user", isReplay: true}'               # people see that it is working
+  took "$U"                                          # people see that it is working
+}
+count() { wc -l < "$DIR/ids" 2>/dev/null | tr -d ' ' || echo 0; }
+took() { did --arg u "$1" '{type: "user", isReplay: true, uuid: $u}'; }
+finish() {                                           # done with message N and those before it
+  local LAST N WAS
+  LAST="$(count)"; LAST="${LAST:-0}"; N="${1:-$LAST}"; WAS="$(cat "$DIR/finished" 2>/dev/null || echo 0)"
+  if [ -z "${1:-}" ] && [ "$WHAT" = say ]; then
+    [ "$LAST" -le "$WAS" ] || echo "Sent. Message $LAST still counts as open. If that answered it, run: $0 $ID done $LAST"
+    return 0
+  fi
+  [ "$N" -le "$LAST" ] || N="$LAST"
+  [ "$N" -gt "$WAS" ] || return 0
+  echo "$N" > "$DIR/finished"
+  did --arg u "$(sed -n "${N}p" "$DIR/ids" 2>/dev/null)" '{type: "result", room_upto: $u}'
+  [ "$N" = "$LAST" ] || { took "$(tail -1 "$DIR/ids")"; echo "Message $LAST is still waiting for you."; }
 }
 
 case "$WHAT" in
@@ -62,12 +79,13 @@ case "$WHAT" in
     exit 1 ;;
   say)
     MORE=""; if [ "${1:-}" = --more ]; then MORE=1; shift; fi
+    N=""; if [[ "${1:-}" =~ ^[0-9]+$ ]]; then N="$1"; shift; fi
     if [ $# -gt 0 ]; then TEXT="$*"; else TEXT="$(cat)"; fi
     [ -n "${TEXT//[[:space:]]/}" ] || { echo "Say something." >&2; exit 2; }
     did --arg t "$TEXT" '{type: "assistant", message: {content: [{type: "text", text: $t}]}}'
-    [ -n "$MORE" ] || did '{type: "result"}'
+    [ -n "$MORE" ] || finish "$N"
     warn ;;
-  done) did '{type: "result"}'; warn ;;
+  done) [[ "${1:-}" =~ ^[0-9]*$ ]] || exit 2; finish "${1:-}"; warn ;;
   read) [[ "${1:-}" =~ ^[0-9]+$ ]] && cat "$DIR/$1.txt" ;;
   tool)
     NAME="${1:?Which tool?}"; ARGS="${2:-}"

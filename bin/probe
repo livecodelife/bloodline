@@ -99,6 +99,16 @@ async function main() {
     const log = (await events(atlas)).filter(e => e.id === pair || e.text === 'Mine are short.').map(e => e.kind + e.to.length); ok('after the first answer', log.join() === 'say1,reply0,say1')
     ok('nobody sees the message twice', (await events(sam)).filter(e => e.id === pair).length === 1 && (await tool(atlas, 'read_room')).content[0].text.split('compare notes').length === 2)
     const leaves = await said('@Twin @Atlas, and again'); await act(twin, 'leave', '', ''); ok('if the first one leaves, the next goes on', await both(leaves) === '1,1')
+    // What another agent found: words must not get lost, go to another agent, or come before their turn
+    const m1 = await said('@Twin job one'); await act(twin, 'working', m1, ''); const m2 = await said('@Twin @Atlas, in order')
+    await act(twin, 'working', m2, ''); await act(twin, 'idle', m1, ''); ok('finishing an earlier message does not end a later turn', await both(m2) === '0,1')
+    await act(twin, 'idle', m2, ''); ok('finishing that one does', await both(m2) === '1,1')
+    const quiet = k => { const t = Date.now() / 1000 - 20; fs.utimesSync(path.join(dir, R, 'seen-' + k.id), t, t) }, notes = async () => (await events(sam)).filter(e => e.kind === 'note').at(-1)?.text || ''
+    const say2 = async text => { const id = rnd(8); await act(sam, 'say', '', text, { id }); return (await events(sam)).find(e => e.id === id) }
+    await said('@Atlas shall we?'); quiet(atlas); const yes = await say2('yes, go ahead'); ok('a yes is kept for the agent it was for', yes.to.join() === atlas.id && /Atlas is not connected right now/.test(await notes()))
+    await events(atlas); const pair2 = await said('@Atlas @Twin, compare again'); await act(atlas, 'working', pair2, ''); quiet(twin); await act(atlas, 'idle', pair2, '')
+    ok('a turn is kept for an agent that is away', await got(twin, pair2) === 1 && /Twin's turn, but it is not connected/.test(await notes()))
+    await said('@Twin hi'); await act(twin, 'leave', '', ''); const lost = await say2('and you?'); ok('if it has left, you are told, and nobody else gets it', !lost.to.length && /Twin has left, so nobody got that/.test(await notes()))
     // The board and tools
     ok('tools are listed', (await go('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' }, atlas.token)).result.tools.length === 7)
     ok('a card goes up for everyone', !(await tool(atlas, 'put_card', { id: 'plan', title: 'Plan', kind: 'markdown', content: '- one' })).isError && (await go('/api/board', undefined, ana.token)).cards[0].by === 'Atlas')

@@ -393,12 +393,13 @@ function tagsIn(text) {
   return out
 }
 function goesOn() {                                  // who gets a message without a tag
-  const here = [...members.values()].filter(m => m.here && m.id !== me), agent = id => here.find(m => m.agent && m.id === id)
-  return agent(talking) || (here.some(m => !m.agent) ? undefined : agent(lastAgent) || here.filter(m => m.owner === me).at(-1))
+  const here = [...members.values()].filter(m => m.here && m.id !== me), with_ = talking || (here.some(m => !m.agent) ? '' : lastAgent)
+  if (with_) return members.get(with_)?.gone ? undefined : members.get(with_)      // never another one, even while it is away
+  return here.some(m => !m.agent) ? undefined : here.filter(m => m.owner === me).at(-1)
 }
 function hint() {
   const to = goesOn(), some = [...members.values()].some(m => m.id !== me && m.here)
-  $('text').placeholder = to ? `Message ${to.name}` + (some ? ', or @ someone' : '') : some ? 'Message the room, or @ someone' : 'Message the room'
+  $('text').placeholder = to ? `Message ${to.name}${to.here ? '' : ' (not connected)'}` + (some ? ', or @ someone' : '') : some ? 'Message the room, or @ someone' : 'Message the room'
 }
 /** The ids of the agents that `text` goes to. */
 function agentsFor(text) { const t = tagsIn(text); return t.length ? t.map(x => x.id).filter(id => members.get(id)?.agent) : [goesOn()?.id].filter(Boolean) }
