@@ -109,6 +109,7 @@
 
   const shown = new Map(), box = document.getElementById('cards')
   const WIDE = '<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" style="vertical-align:-1px"><path d="M8 1h4v4M12 1 7.8 5.2M5 12H1V8M1 12l4.2-4.2"/></svg>'
+  const DOWN = '<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" style="vertical-align:-1px"><path d="M6.5 1v7.5M3 5.5l3.5 3.5L10 5.5M1 12h11"/></svg>'
   const NARROW = '<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" style="vertical-align:-1px"><path d="M12 5H8V1M8 5l4-4M1 8h4v4M5 8l-4 4"/></svg>'
   let wide = null, last = 0, pages = [], page = '', going = '', known = false
   const news = new Set(), $ = id => document.getElementById(id)
@@ -172,6 +173,7 @@
     onsend: (id, title, text) => post({send: `I clicked on the card "${title}": ${text}`}),
     onopen: url => window.webkit?.messageHandlers?.board ? post({open: url}) : window.open(url, '_blank', 'noopener,noreferrer'),
     onreturn: () => {},
+    onsave: () => true,
     onremove: id => post(id),
     onhide: () => post(null),
     onpages: change => post({pages: change}),
@@ -194,13 +196,14 @@
         if (s && s.film !== film) { s.el.remove(); shown.delete(c.id); if (wide === c.id) widen(null); s = null }
         if (!s) {
           const el = document.createElement('section'); el.className = 'card'
-          const h = document.createElement('h2'), name = document.createElement('span'), w = document.createElement('button'), x = document.createElement('button'), m = document.createElement('select'), f = document.createElement(film ? 'video' : 'iframe'), d = document.createElement('button')
+          const h = document.createElement('h2'), name = document.createElement('span'), w = document.createElement('button'), x = document.createElement('button'), m = document.createElement('select'), f = document.createElement(film ? 'video' : 'iframe'), d = document.createElement('button'), g = document.createElement('button')
           w.innerHTML = WIDE; w.className = 'widen'; w.title = 'Fill the window'; w.setAttribute('aria-label', w.title); w.onclick = () => widen(wide === c.id ? null : c.id)
           x.textContent = '×'; x.onclick = () => board.onremove(c.id)
           m.onchange = () => { const to = m.value; m.selectedIndex = 0; change('move', { page: '', to, id: c.id }) }
           if (film) { f.controls = f.playsInline = true; f.preload = 'metadata'; f.hidden = true } else f.setAttribute('sandbox', 'allow-scripts')
           d.textContent = 'Edit'; d.className = 'edit'; d.title = 'Edit this design in Bleed'; d.onclick = () => edit(s)
-          h.append(name, d, m, w, x); el.append(h, f); s = {el, name, w, x, f, h, m, d, film}; shown.set(c.id, s); heights.observe(el)
+          g.innerHTML = DOWN; g.className = 'save'; g.title = film ? 'Download this video' : 'Download this picture'; g.onclick = () => save(s)
+          h.append(name, d, m, g, w, x); el.append(h, f); s = {el, name, w, x, f, h, m, d, g, film}; shown.set(c.id, s); heights.observe(el)
         }
         if (known && c.page !== page && s.now !== now && !((c.kind === 'image' || film) && s.card?.content === '')) news.add(c.page)
         const places = JSON.stringify([pages, c.page])
@@ -208,7 +211,7 @@
           s.places = places; s.m.hidden = pages.length < 2; s.m.title = 'Move to another page'
           s.m.replaceChildren(...['Move', ...pages.filter(p => p !== c.page)].map((p, i) => { const o = new Option(p, p); if (!i) o.disabled = o.hidden = o.selected = true; return o }))
         }
-        s.card = c; s.d.hidden = !/^https:\/\/bleed\.build\/app#s=[\w-]+$/.test(c.design || ''); if (s.d.hidden) s.el.querySelector('.goto[data-edit]')?.remove(); s.m.setAttribute('aria-label', `Move ${c.title}`); s.name.textContent = c.title; s.x.setAttribute('aria-label', `Remove ${c.title}`); s.f.title = c.title
+        s.card = c; s.g.hidden = !kindOf(c); s.g.setAttribute('aria-label', `Download ${c.title}`); s.d.hidden = !/^https:\/\/bleed\.build\/app#s=[\w-]+$/.test(c.design || ''); if (s.d.hidden) s.el.querySelector('.goto[data-edit]')?.remove(); s.m.setAttribute('aria-label', `Move ${c.title}`); s.name.textContent = c.title; s.x.setAttribute('aria-label', `Remove ${c.title}`); s.f.title = c.title
         if (box.children[i] !== s.el) box.insertBefore(s.el, box.children[i] || null)
         if (s.now !== now) {                                          // cards that did not change keep running
           s.now = now
@@ -233,6 +236,20 @@
     s.f.hidden = !good; say(good ? '' : 'Getting the video…')
     s.f.onerror = () => { s.f.hidden = true; say('This browser cannot play that video.') }
     if (good) s.f.src = src; else s.f.removeAttribute('src')
+  }
+  // The file as it was sent, under the card's title. It is only ever saved, never opened as a page.
+  const ENDS = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/svg+xml': 'svg', 'video/mp4': 'mp4', 'video/webm': 'webm' }
+  function kindOf(c) {
+    if (c.kind === 'image') return ENDS[c.content.match(/^data:([a-z+/]+);base64,/)?.[1]] || ''
+    return c.kind === 'video' && /^(blob:|data:video\/(mp4|webm);base64,)/.test(c.content) ? ENDS[c.type || c.content.match(/^data:([a-z0-9/]+);/)?.[1]] || 'mp4' : ''
+  }
+  function save({ card: c }) {
+    if (!board.onsave()) return
+    const a = document.createElement('a'), [, type, data] = c.content.match(/^data:([a-z0-9+/]+);base64,(.*)$/) || []
+    a.href = data ? URL.createObjectURL(new Blob([Uint8Array.from(atob(data), x => x.charCodeAt(0))], { type })) : c.content
+    a.download = ((c.file || c.title).replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').replace(/^[. ]+|[. ]+$/g, '').slice(0, 80) || 'Bloodline') + '.' + kindOf(c)
+    document.body.append(a); a.click(); a.remove()
+    if (data) setTimeout(() => URL.revokeObjectURL(a.href), 60000)
   }
   document.getElementById('hide').onclick = () => board.onhide()
   $('add').onclick = () => tools('add')

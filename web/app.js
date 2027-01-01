@@ -294,7 +294,8 @@ function draw() {
   b.onwide = on => board.classList.toggle('wide', on)
   b.onsend = clicked
   b.onreturn = broughtBack
-  b.set({ cards: cards.map(c => ({ ...c, title: `${c.title} · ${c.by}`, content: c.kind === 'image' ? picture(c.content) : c.kind === 'video' ? film(c.content) : c.content })), pages })
+  b.onsave = () => { if (!mac || window.bloodlineSaves) return true; problem(new Error('This version of the Mac app cannot save files yet. Quit Bloodline and open it again, or use your browser.')); return false }
+  b.set({ cards: cards.map(c => ({ ...c, title: `${c.title} · ${c.by}`, file: c.title, type: c.content.split(':')[2], content: c.kind === 'image' ? picture(c.content) : c.kind === 'video' ? film(c.content) : c.content })), pages })
 }
 // A card's words were written by an agent, so what it sends says that it was a click. Your own agent hears it at
 // once. From someone else's card it only goes in the box, for you to read and send.
