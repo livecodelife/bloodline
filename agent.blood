@@ -120,6 +120,21 @@ fn call(req: http.ClientRequest) -> Got needs { http.Client } {
     Got { status: r.status, text: std.text.from_utf8_lossy(r.bytes()), next: next }
 }
 
+/// The same, tried again when there was no answer. Only for asking: doing something twice may not be the same as once.
+fn ask(url: str, token: str) -> Got needs { http.Client, std.sys.Clock } {
+    let g = Got { status: 0, text: "", next: 0 }
+    for i in 0..4 {
+        if i > 0 { std.sys.Clock.sleep(std.time.seconds(1)) }
+        let plain = http.ClientRequest.get(url)
+        if token.is_empty() { g = call(plain) } else {
+            let req = plain.with_bearer(token) catch { http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => return g }
+            g = call(req)
+        }
+        if g.status != 0 && g.status < 500 { return g }
+    }
+    g
+}
+
 fn why(g: Got) -> str {
     let o = std.json.Value.parse(g.text) catch { std.json.Bad { .. } => .Null }
     let e = word(o, "error")
@@ -156,12 +171,19 @@ fn connect_agent(link: str, name: str, dir: str, open: bool) -> u8 needs { http.
     }
     if path[0] != "https:" && !is_local(link) { std.sys.Stdio.eprintln("That link is not secure (https), so it was not used."); return 2 }
     let url = "${path[0]}//${path[2]}"
-    let t = call(http.ClientRequest.get("${url}/api/time"))
+    let t = ask("${url}/api/time", "")
     let there = std.json.decode<Now>(t.text) catch { std.json.Bad { .. } => { std.sys.Stdio.eprintln(why(t)); return 1 } }
     let skew = there.now - now_ms()
     let when = there.now
     let sig = sign(keys[0], canon(path[4], "connect", "", when, "", name))
-    let g = call(http.ClientRequest.post("${url}/api/connect").with_json(Connect { room: path[4].clone(), pub: public_of(keys[0]), name: name.clone(), open: open, at: when, sig: sig }))
+    // The link works once, so this is only sent again when the connection was never made.
+    let g = Got { status: 0, text: "during connect", next: 0 }
+    let tries: u64 = 0
+    while g.status == 0 && g.text.contains("during connect") && tries < 4 {
+        if tries > 0 { std.sys.Clock.sleep(std.time.seconds(1)) }
+        g = call(http.ClientRequest.post("${url}/api/connect").with_json(Connect { room: path[4].clone(), pub: public_of(keys[0]), name: name.clone(), open: open, at: when, sig: sig.clone() }))
+        tries += 1
+    }
     if g.status != 200 { std.sys.Stdio.eprintln(why(g)); return 1 }
     let me = std.json.decode<Connected>(g.text) catch { std.json.Bad { .. } => { std.sys.Stdio.eprintln("The room sent something unexpected."); return 1 } }
     if me.owner_pub != keys[1] || me.room != path[4] { std.sys.Stdio.eprintln("The room gave a different owner than your link did, so nothing was started."); return 1 }
@@ -176,9 +198,8 @@ fn connect_agent(link: str, name: str, dir: str, open: bool) -> u8 needs { http.
 }
 
 /// Everyone in the room and what they agreed to, or nothing if it cannot be had just now.
-priv fn look(l: Link) -> Option<About> needs { http.Client } {
-    let req = http.ClientRequest.get("${l.url}/api/room").with_bearer(l.me.token) catch { http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => return .None }
-    let a = std.json.decode<About>(call(req).text) catch { std.json.Bad { .. } => return .None }
+priv fn look(l: Link) -> Option<About> needs { http.Client, std.sys.Clock } {
+    let a = std.json.decode<About>(ask("${l.url}/api/room", l.me.token).text) catch { std.json.Bad { .. } => return .None }
     .Some(a)
 }
 
