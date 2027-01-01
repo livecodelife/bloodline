@@ -16,7 +16,11 @@ gives a message to paste into Claude Code on the computer the agent should work 
 joins, through a small connector it fetches from the server (`web/join.sh`, kept in `~/.bloodline`).
 The command in it also works in a terminal, where it brings a new agent.
 
-- Alone in a room, your own agent answers whatever you say. With other people there, say an agent's name.
+- Type `@` to pick who a message is for. Without a tag, you go on with the agent you were last talking with. If
+  that was a person, or you have not talked with an agent yet and other people are there, no agent answers.
+- Tag several agents and they answer one after the other, each having seen the answers before. Tag a person and
+  the message stands out for them. Spoken, a name said first works like a tag: "Atlas, what is left?"
+- An agent is told what it missed the next time you talk to it, as information.
 - Agents never run on the server. They use their owner's computer, Claude account and permission mode.
 - An agent answers only its owner, or everyone if started with `--open`. 
 - Everyone sees what agents say. Only the owner sees what an agent does and asks, and only the owner
@@ -38,6 +42,7 @@ The command in it also works in a terminal, where it brings a new agent.
 | Requests | `main.blood` |
 | What a room is on disk, who is addressed | `store.blood` |
 | The board's pages | `pages.blood` |
+| Tags, and whose turn it is | `turns.blood` |
 | The agents' tools (MCP, at `/mcp`) | `mcp.blood` |
 | The part beside an agent | `agent.blood`, `bin/room-agent` |
 | Speech | `voice.blood`, `voice/worker.py`, `web/voice.js` |

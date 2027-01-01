@@ -3,6 +3,7 @@
 ///   people.json    everyone who joined, and the agents they connected; tokens are kept only as hashes
 ///   invites.json   agents' keys that their owners vouch for, waiting to connect
 ///   agreements.json, pause.json   whose agents may talk to whose, and whether they may at all
+///   turns.json     messages that agents are still to answer, one after the other (see turns.blood)
 ///   events.jsonl   everything that happened, oldest first
 ///   board.json     the cards, and the pages they are on (see pages.blood)
 ///   pic-*, put-*   pictures on cards, and ones on their way (see picture.blood)
@@ -27,7 +28,8 @@ struct Invite { key: str, cert: str, owner: str, until: i64 }
 struct Invites { all: Vec<Invite> }
 
 /// What someone did carries their signature over room, kind, id, at, target and text (see identity.blood);
-/// the server's own notes do not. `to` names the agents who should act on it. `only` limits who may see it; empty means everyone.
+/// the server's own notes do not. `to` names the agents who should act on it. `next` are
+/// the agents whose turn comes after (see turns.blood). `only` limits who may see it; empty means everyone.
 @derive(std.Json)
 struct Event {
     kind: str
@@ -40,6 +42,7 @@ struct Event {
     id: str
     target: str
     sig: str
+    @std.Json(default) next: Vec<str>
 }
 
 /// `asked` is the page its agent last asked for.
@@ -132,7 +135,7 @@ fn tidy(name: str, most: u64) -> str {
 }
 
 fn event(kind: str, who: Member, text: str) -> Event {
-    Event { kind: kind.clone(), at: 0, from: who.id.clone(), name: who.name.clone(), text: text.clone(), to: Vec.new(), only: Vec.new(), id: "", target: "", sig: "" }
+    Event { kind: kind.clone(), at: 0, from: who.id.clone(), name: who.name.clone(), text: text.clone(), to: Vec.new(), only: Vec.new(), id: "", target: "", sig: "", next: Vec.new() }
 }
 
 fn record(room: str, move e: Event) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
@@ -190,49 +193,7 @@ fn end_of(room: str) -> u64 needs { std.sys.Env, std.sys.Fs } {
 
 fn letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b >= 128 }
 
-/// Is `name` said in `text`, as a word of its own and in any case?
-fn names(text: str, name: str) -> bool {
-    let t = text.lower()
-    let n = name.lower()
-    let tb = std.bytes.of_str(t)
-    let nb = std.bytes.of_str(n)
-    if nb.len() == 0 || nb.len() > tb.len() { return false }
-    for i in 0..(tb.len() - nb.len() + 1) {
-        if tb[i..i + nb.len()] == nb {
-            let before = i == 0 || !letter(tb[i - 1])
-            let end = i + nb.len()
-            if before && (end == tb.len() || !letter(tb[end])) { return true }
-        }
-    }
-    false
-}
-
-/// Who should act on what `me` said: the agents named in it, or else their own.
-fn addressed(all: Members, me: str, text: str, company: bool) -> Vec<str> {
-    let named: Vec<str> = Vec.new()
-    let own: Vec<str> = Vec.new()
-    for m in all.all {
-        if !m.agent { continue }
-        if names(text, m.name) { named.push(m.id.clone()) }
-        if m.owner == me { own.push(m.id.clone()) }
-    }
-    if named.len() > 0 { named } else if company { Vec.new() } else { own }
-}
-
 priv fn someone(id: str, name: str, agent: bool, owner: str) -> Member { Member { id: id.clone(), name: name.clone(), agent: agent, owner: owner.clone(), tokens: Vec.new(), open: false, keys: Vec.new() } }
-
-test "an agent is called by name, and otherwise your own answers" {
-    let all = Members { all: [someone("p1", "Sam", false, "p1"), someone("a1", "Atlas", true, "p1"), someone("p2", "Ana", false, "p2"), someone("a2", "Nova", true, "p2")] }
-    let mine = addressed(all, "p1", "what is left to do?", false)
-    assert mine.len() == 1 && mine[0] == "a1"
-    let other = addressed(all, "p1", "hey nova, what do you think?", false)
-    assert other.len() == 1 && other[0] == "a2"
-    assert addressed(all, "p1", "Atlas and Nova, compare notes", false).len() == 2
-    // With other people here, what you say is for them unless you name an agent.
-    assert addressed(all, "p1", "what is left to do?", true).len() == 0
-    assert addressed(all, "p1", "Atlas, what is left?", true).len() == 1
-    assert !names("innovate", "nova")
-}
 
 test "private events stay private" {
     let who = someone("p1", "Sam", false, "p1")

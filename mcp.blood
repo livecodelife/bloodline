@@ -114,7 +114,7 @@ fn use_tool(c: Caller, origin: str, tool: str, a: std.json.Value) -> Reply needs
             let from = if end > 60_000 { end - 60_000 } else { 0 }
             for line in events_for(c.room, c.who.id, from)?.lines.split("\n") {
                 let e = std.json.decode<Event>(line) catch { std.json.Bad { .. } => continue }
-                if e.kind == "say" || e.kind == "reply" || e.kind == "tell" { out.push_str("${e.name}: ${e.text}\n") }
+                if e.only.len() == 0 && (e.kind == "say" || e.kind == "reply" || e.kind == "tell") { out.push_str("${e.name}: ${e.text}\n") }
             }
             fine(std.text.from_utf8_lossy(out.view_of()))
         }

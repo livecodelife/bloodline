@@ -1,0 +1,192 @@
+/// Who answers, and in what order.
+///
+/// An @ tag picks who a message is for. Tagged agents answer one after the other: the next one is handed the
+/// message when the one before is done, so it has seen that answer. Without a tag, you go on with whoever you
+/// were talking with. turns.json holds the messages that still have someone waiting.
+namespace rooms
+
+/// `on` is answering now, and `left` come after. `begun` once `on` has taken the message up: until then, its
+/// being done is about something earlier.
+@derive(std.Json)
+struct Turn { on: str, begun: bool, since: i64, left: Vec<str>, e: Event }
+@derive(std.Json)
+struct Turns { all: Vec<Turn> }
+
+const MOST_WAIT_MS: i64 = 600_000
+
+/// Everyone tagged in `text`, in order. Names may have spaces, so the longest one that fits counts.
+fn tagged(all: Members, text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let low = text.lower()
+    let t = std.bytes.of_str(low)
+    for i in 0..t.len() {
+        if t[i] != '@' || (i > 0 && letter(t[i - 1])) { continue }
+        let best: u64 = 0
+        let who = ""
+        for m in all.all {
+            let name = m.name.lower()
+            let n = std.bytes.of_str(name)
+            let end = i + 1 + n.len()
+            if n.len() <= best || end > t.len() || t[i + 1..end] != n { continue }
+            if end < t.len() && letter(t[end]) { continue }
+            best = n.len()
+            who = m.id.clone()
+        }
+        if !who.is_empty() && !has(out, who) { out.push(who) }
+    }
+    out
+}
+
+priv fn answers(m: Member, me: str) -> bool { m.agent && (m.owner == me || m.open) }
+
+/// The agents that should act on what `me` just said, in order. `past` is what was said before, oldest first.
+/// `company` is whether other people are here.
+fn meant_for(all: Members, me: str, text: str, here: Vec<str>, past: Vec<Event>, company: bool) -> Vec<str> {
+    let tags = tagged(all, text)
+    let out: Vec<str> = Vec.new()
+    if tags.len() > 0 {
+        let away = ""
+        for id in tags {
+            let m = match find(all, id) { .Some(m) => m, .None => continue }
+            if !answers(m, me) { continue }
+            if has(here, id) { out.push(id.clone()) } else if away.is_empty() { away = id.clone() }
+        }
+        // With none of them here, the first may still be back in a moment.
+        if out.len() == 0 && !away.is_empty() { out.push(away) }
+        return out
+    }
+    let with = ""               // who you were talking with: an agent, or nobody if it was a person
+    let agent = ""              // the last agent, whoever came after
+    for e in past {
+        if e.kind != "say" || e.from != me { continue }
+        let to = if e.next.len() > 0 { e.next[e.next.len() - 1].clone() } else if e.to.len() > 0 { e.to[e.to.len() - 1].clone() } else { "" }
+        if !to.is_empty() { with = to.clone(); agent = to } else if tagged(all, e.text).len() > 0 { with = "" }
+    }
+    if company && with.is_empty() { return out }
+    let own = ""
+    let away = ""
+    for m in all.all {
+        if !answers(m, me) { continue }
+        if !has(here, m.id) { if m.owner == me && away.is_empty() || m.id == agent { away = m.id.clone() }; continue }
+        if m.id == agent { return [m.id.clone()] }
+        if m.owner == me { own = m.id.clone() }
+    }
+    if own.is_empty() { own = away }
+    if !own.is_empty() && !company { out.push(own) }
+    out
+}
+
+fn said_lately(room: str) -> Vec<Event> needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<Event> = Vec.new()
+    let end = end_of(room)
+    for line in read_events(room, if end > 400_000 { end - 400_000 } else { 0 })?.lines.split("\n") {
+        let e = std.json.decode<Event>(line) catch { std.json.Bad { .. } => continue }
+        if e.kind == "say" { out.push(move e) }
+    }
+    out
+}
+
+priv fn turns(room: str) -> Turns needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    match load<Turns>(room, "turns.json")? { .Some(t) => t, .None => Turns { all: Vec.new() } }
+}
+
+/// Keep a message for the agents after the first.
+fn take_turns(room: str, e: Event) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let t = turns(room)?
+    t.all.push(Turn { on: e.to[0].clone(), begun: false, since: now_ms(), left: e.next.clone(), e: e.clone() })
+    save(room, "turns.json", t)?
+}
+
+/// Whether this turn ends when `agent` does `kind`; an empty kind only looks at the time and who is here.
+priv fn is_over(t: Turn, agent: str, kind: str, here: bool, now: i64) -> bool {
+    if t.on == agent && (kind == "leave" || (kind == "idle" && t.begun)) { return true }
+    !here || (!t.begun && now - t.since > MOST_WAIT_MS)
+}
+
+/// Something happened that may let the next one answer. Called for what agents do, and whenever one looks for news.
+fn move_on(room: str, agent: str, kind: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(at(room, "turns.json"))? { return }
+    let was = turns(room)?
+    let now = now_ms()
+    let kept = Turns { all: Vec.new() }
+    let changed = false
+    for t in move was.all {
+        if t.on == agent && kind == "working" && !t.begun { t.begun = true; changed = true }
+        if !is_over(t, agent, kind, fresh(at(room, "seen-${t.on}"), 15_000), now) { kept.all.push(move t); continue }
+        changed = true
+        let on = ""
+        let left: Vec<str> = Vec.new()
+        for id in t.left {
+            if !on.is_empty() { left.push(id.clone()) } else if fresh(at(room, "seen-${id}"), 15_000) { on = id.clone() }
+        }
+        if on.is_empty() { continue }
+        // The same signed words again, for this agent only; everyone else has seen them.
+        let e = t.e.clone()
+        e.to = [on.clone()]
+        e.only = [on.clone()]
+        e.next = Vec.new()
+        record(room, move e)?
+        if left.len() > 0 { kept.all.push(Turn { on: on, begun: false, since: now, left: left, e: t.e.clone() }) }
+    }
+    if !changed { return }
+    if kept.all.len() > 0 { save(room, "turns.json", kept)? } else { std.sys.Fs.remove(at(room, "turns.json")) ?? () }
+}
+
+priv fn test_room() -> Members {
+    Members { all: [someone("p1", "Sam", false, "p1"), someone("a1", "Atlas", true, "p1"), someone("a3", "Atlas test agent", true, "p1"), someone("p2", "Ana", false, "p2"), someone("a2", "Nova", true, "p2")] }
+}
+
+priv fn test_say(text: str, to: Vec<str>, next: Vec<str>) -> Event {
+    let e = event("say", someone("p1", "Sam", false, "p1"), text)
+    e.to = to.clone()
+    e.next = next.clone()
+    move e
+}
+
+test "only an @ tag names someone, and the longest name wins" {
+    let all = test_room()
+    assert tagged(all, "Atlas and Nova, hello").len() == 0
+    assert tagged(all, "mail me at sam@nova").len() == 0
+    assert tagged(all, "@Novality").len() == 0
+    let t = tagged(all, "@atlas test agent, then @Atlas, then @Ana and @atlas again")
+    assert t.len() == 3 && t[0] == "a3" && t[1] == "a1" && t[2] == "p2"
+}
+
+test "tagged agents answer in order, and a tagged person wakes nobody" {
+    let all = test_room()
+    let here: Vec<str> = ["p1", "a1", "a3", "p2", "a2"]
+    let none: Vec<Event> = Vec.new()
+    let two = meant_for(all, "p1", "@Atlas test agent and @Atlas, compare", here, none, true)
+    assert two.len() == 2 && two[0] == "a3" && two[1] == "a1"
+    assert meant_for(all, "p1", "@Ana what do you think?", here, none, false).len() == 0
+    // Somebody else's agent, and one that is not connected, would only hold the others up.
+    let gone: Vec<str> = ["p1", "a1"]
+    let one = meant_for(all, "p1", "@Nova @Atlas test agent @Atlas", gone, none, false)
+    assert one.len() == 1 && one[0] == "a1"
+}
+
+test "without a tag you go on with whoever you were talking with" {
+    let all = test_room()
+    let here: Vec<str> = ["p1", "a1", "a3", "p2"]
+    let past: Vec<Event> = Vec.new()
+    assert meant_for(all, "p1", "hello", here, past, false).len() == 1
+    assert meant_for(all, "p1", "hello", here, past, true).len() == 0
+    past.push(test_say("@Atlas hi", ["a1"], Vec.new()))
+    let a = meant_for(all, "p1", "and then?", here, past, true)
+    assert a.len() == 1 && a[0] == "a1"
+    past.push(test_say("@Atlas @Atlas test agent hi", ["a1"], ["a3"]))
+    let b = meant_for(all, "p1", "and then?", here, past, false)
+    assert b.len() == 1 && b[0] == "a3"
+    past.push(test_say("@Ana hi", Vec.new(), Vec.new()))
+    assert meant_for(all, "p1", "and then?", here, past, true).len() == 0
+    let c = meant_for(all, "p1", "and then?", here, past, false)
+    assert c.len() == 1 && c[0] == "a3"
+}
+
+test "a turn ends when its agent is done with that message" {
+    let t = Turn { on: "a1", begun: false, since: 0, left: ["a3"], e: test_say("hi", ["a1"], ["a3"]) }
+    assert !is_over(t, "a1", "idle", true, 1_000)
+    t.begun = true
+    assert is_over(t, "a1", "idle", true, 1_000) && !is_over(t, "a2", "idle", true, 1_000)
+    assert is_over(t, "a2", "", false, 1_000) && !is_over(t, "a2", "", true, MOST_WAIT_MS * 2)
+}

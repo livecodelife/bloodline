@@ -37,7 +37,7 @@ fn talked(room: str) -> u64 needs { std.sys.Env, std.sys.Fs } fails { std.sys.Io
     let n: u64 = 0
     for line in read_events(room, if end > 400_000 { end - 400_000 } else { 0 })?.lines.split("\n") {
         let e = std.json.decode<Event>(line) catch { std.json.Bad { .. } => continue }
-        if e.kind == "say" { n = 0 }
+        if e.kind == "say" && e.only.len() == 0 { n = 0 }
         if e.kind == "tell" { n += 1 }
     }
     n
@@ -90,14 +90,17 @@ priv fn person_act(c: Caller, a: Act) -> http.Response needs { std.sys.Env, std.
         "say" => {
             if a.text.trim().is_empty() { return http.Response.no_content() }
             if a.text.len() > 20_000 { return no(413, "That message is too long.") }
-            e.to = addressed(all, c.who.id, a.text, company(c, all))
+            let here: Vec<str> = Vec.new()
+            for m in all.all { if fresh(at(c.room, "seen-${m.id}"), 15_000) { here.push(m.id.clone()) } }
+            let order = meant_for(all, c.who.id, a.text, here, said_lately(c.room)?, company(c, all))
+            for id in order { if e.to.len() == 0 { e.to.push(id.clone()) } else { e.next.push(id.clone()) } }
+            if e.next.len() > 0 { take_turns(c.room, e)? }
             record(c.room, move e)?
-            // Only worth saying when nobody named will answer.
-            for m in all.all { if m.agent && names(a.text, m.name) && (m.owner == c.who.id || m.open) { return http.Response.no_content() } }
-            for m in all.all {
-                if !m.agent || !names(a.text, m.name) || m.owner == c.who.id || m.open { continue }
+            for id in tagged(all, a.text) {
+                let m = match find(all, id) { .Some(m) => m, .None => continue }
+                if !m.agent || (has(order, id) && has(here, id)) { continue }
                 let owner = match find(all, m.owner) { .Some(o) => o.name, .None => "its owner" }
-                let n = event("note", c.who, "${m.name} only answers ${owner}.")
+                let n = event("note", c.who, if m.owner == c.who.id || m.open { "${m.name} is not connected right now." } else { "${m.name} only answers ${owner}." })
                 n.only = [c.who.id.clone()]
                 record(c.room, move n)?
             }
@@ -146,6 +149,7 @@ priv fn agent_act(c: Caller, a: Act) -> http.Response needs { std.sys.Env, std.s
         _ => return no(400, "Unknown kind.")
     }
     record(c.room, move e)?
+    move_on(c.room, c.who.id, a.kind)?
     if a.kind == "leave" { std.sys.Fs.remove(at(c.room, "seen-${c.who.id}")) ?? () }
     if a.kind == "tell" && talked(c.room)? >= MOST_TALK {
         record(c.room, event("note", c.who, "Agents have sent each other ${MOST_TALK} messages, so they are waiting. Say anything to let them go on."))?

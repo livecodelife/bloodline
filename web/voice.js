@@ -70,12 +70,14 @@ const voice = (() => {
 
   // ---- what you said waits in the box, and goes when you are done and your agents are free ----
   let queued = false, edited = 0
-  function queue(t) { const b = $('text'), was = b.value.trim(); b.value = was ? was + ' ' + t : t; queued = true; edited = 0 }
+  function queue(t) { const b = $('text'), was = b.value.trim(); b.value = was ? was + ' ' + t : calledFirst(t); queued = true; edited = 0 }
   const patience = t => (/[.?!]$/.test(t.trim()) ? 80 : 180)
   const busyNow = () => [...busy].some(id => members.get(id)?.owner === me && members.get(id)?.here)
+  // Only whoever it is for has to be free: nobody waits for an agent they are not talking to.
+  const taken = () => agentsFor($('text').value).some(id => busy.has(id) && members.get(id)?.here)
   setInterval(() => {                               // also runs while the microphone is closed
     if (queued && muted) rest += 5
-    if (queued && !busyNow() && !hearing && !waiting && rest >= patience($('text').value) && Date.now() - edited > 2000) $('type').requestSubmit()
+    if (queued && !taken() && $('tags').hidden && !hearing && !waiting && rest >= patience($('text').value) && Date.now() - edited > 2000) $('type').requestSubmit()
     show()
   }, 100)
   function turn() {                                 // button to talk: one turn, then the microphone closes
@@ -192,7 +194,7 @@ const voice = (() => {
     if (hearing) return 'Hearing you'
     if (waiting) return 'Writing that down'
     if (playing) return 'Speaking'
-    if (queued) return busyNow() ? 'Queued. It sends when your agent finishes, or press Send.' : 'Go on. It sends once you pause.'
+    if (queued) return taken() ? 'Queued. It sends when your agent finishes, or press Send.' : 'Go on. It sends once you pause.'
     if (busyNow()) return 'Your agent is working'
     if (!on) return ''
     if (muted) return walkie ? 'Press Talk' : "You're muted"

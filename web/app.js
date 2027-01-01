@@ -135,7 +135,13 @@ function add(cls, who, text) {
   const p = document.createElement('p')
   p.className = cls
   if (who) { const b = document.createElement('b'); b.textContent = who; p.append(b) }
-  p.append(text)
+  let end = 0
+  for (const t of who ? tagsIn(text) : []) {
+    const s = document.createElement('span'); s.className = 'tag'; s.textContent = text.slice(t.from, t.to)
+    p.append(text.slice(end, t.from), s); end = t.to
+    if (t.id === me && who !== members.get(me)?.name) p.classList.add('forme')
+  }
+  p.append(text.slice(end))
   const near = log.scrollHeight - log.scrollTop - log.clientHeight < 80
   log.append(p)
   if (near) log.scrollTop = log.scrollHeight
@@ -155,6 +161,7 @@ async function people() {
     if (p.id !== me) rows.push(agreeing(p))
     for (const a of r.members) if (a.agent && a.owner === p.id && (a.here || p.id === me)) rows.push(row(a, !a.here ? 'Not connected' : a.open ? 'Answers everyone' : p.id === me ? 'Your agent' : `Answers ${p.name}`))
   }
+  hint()
   const shape = JSON.stringify([r.members, r.agreements, r.paused, [...busy]])
   if (shape === people.shape) return             // leave the buttons alone while nothing has changed
   people.shape = shape
@@ -267,7 +274,8 @@ function draw() {
 function clicked(id, _title, text) {
   const c = cards.find(c => c.id === id)
   if (!c) return
-  const said = `${c.by}, I clicked on your card "${c.title.replace(/\s+/g, ' ').replace(/"/g, "'")}": ${text}`
+  const plain = s => s.replace(/(^|[^\p{L}\p{N}])@/gu, '$1')       // the card's words must not pick who hears this
+  const said = `@${c.by}, I clicked on your card "${plain(c.title.replace(/\s+/g, ' ').replace(/"/g, "'"))}": ${plain(text)}`
   if (c.owner === me) return act('say', '', said).catch(problem)
   const box = $('text')
   box.value = box.value.trim() ? `${box.value.trim()} ${said}` : said
@@ -296,6 +304,7 @@ async function readBoard() {
 // ---- what happens in the room ----
 function onEvent(e, live) {
   voice.heard(e, live)
+  if (e.kind === 'say' && e.from === me) { const to = (e.next?.length ? e.next : e.to).at(-1); if (to) talking = lastAgent = to; else if (tagsIn(e.text).length) talking = ''; hint() }
   if (live && e.from !== me && ['say', 'reply', 'tell'].includes(e.kind) && view.lead === 'board' && !view.open) arrange({ unread: view.unread + 1 })
   const cls = members.get(e.from)?.agent || e.kind === 'reply' ? 'agent' : ''
   if (!e.genuine) add('bad', e.name, `This did not carry a valid signature, so it may not be from ${e.name}: ${e.text}`)
@@ -353,11 +362,101 @@ async function newer() {
     $('net').replaceChildren('Bloodline was updated.', b)
   } catch { setTimeout(newer, 5000) }
 }
+// ---- who a message is for: an @ tag, or else whoever you were talking with (turns.blood decides the same way) ----
+let talking = '', lastAgent = ''
+const word = /[\p{L}\p{N}]/u
+function tagsIn(text) {
+  const out = [], low = text.toLowerCase()
+  for (let i = low.indexOf('@'); i >= 0; i = low.indexOf('@', i + 1)) {
+    if (i && word.test(low[i - 1])) continue
+    let best
+    for (const m of members.values()) {
+      const end = i + 1 + m.name.length
+      if (low.slice(i + 1, end) === m.name.toLowerCase() && !word.test(low[end] || '') && m.name.length > (best?.name.length || 0)) best = m
+    }
+    if (best) out.push({ from: i, to: i + 1 + best.name.length, id: best.id })
+  }
+  return out
+}
+function goesOn() {                                  // who gets a message without a tag
+  const here = [...members.values()].filter(m => m.here && m.id !== me), agent = id => here.find(m => m.agent && m.id === id)
+  return agent(talking) || (here.some(m => !m.agent) ? undefined : agent(lastAgent) || here.filter(m => m.owner === me).at(-1))
+}
+function hint() {
+  const to = goesOn(), some = [...members.values()].some(m => m.id !== me && m.here)
+  $('text').placeholder = to ? `Message ${to.name}` + (some ? ', or @ someone' : '') : some ? 'Message the room, or @ someone' : 'Message the room'
+}
+/** The ids of the agents that `text` goes to. */
+function agentsFor(text) { const t = tagsIn(text); return t.length ? t.map(x => x.id).filter(id => members.get(id)?.agent) : [goesOn()?.id].filter(Boolean) }
+/** Spoken words have no @, so a name said first counts: "test agent, can you look" is for bloodline test agent. */
+function calledFirst(text) {
+  const here = [...members.values()].filter(m => m.here && m.id !== me), flat = s => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+  let rest = text.replace(/^(hey|hi|hello|ok|okay)[ ,]+/i, ''), tags = []
+  for (;;) {
+    const words = [...rest.matchAll(/[\p{L}\p{N}'’]+/gu)].slice(0, 8)
+    let hit
+    for (let n = words.length; n && !hit; n--) {
+      const end = words[n - 1].index + words[n - 1][0].length, said = flat(rest.slice(0, end)), after = rest.slice(end)
+      const whole = here.filter(m => flat(m.name) === said), part = here.filter(m => flat(m.name).startsWith(said + ' ') || flat(m.name).endsWith(' ' + said))
+      const pause = /^\s*([,.:;!?]|$)/.test(after) || /^\s+and\s/i.test(after)
+      // A full agent's name is enough. A person's, or part of one, may be an ordinary word, so it needs a pause.
+      if (whole.length === 1 && (whole[0].agent || pause)) hit = { m: whole[0], end }
+      else if (!whole.length && part.length === 1 && pause) hit = { m: part[0], end }
+    }
+    if (!hit) break
+    tags.push(hit.m); rest = rest.slice(hit.end)
+    const more = rest.match(/^\s*(,\s*and|,|and)\s+/i)
+    if (!more) break
+    const next = rest.slice(more[0].length)
+    if (!/^\p{L}/u.test(next)) break
+    rest = next
+  }
+  return tags.length ? tags.map(m => '@' + m.name).join(' ') + (/^[\s,.:;!?]/.test(rest) || !rest ? rest : ', ' + rest) : text
+}
+// Typing @ shows who is here.
+const picker = { at: -1, list: [], on: 0 }
+function offer() {
+  const box = $('text'), to = box.selectionStart, before = box.value.slice(0, to), at = before.lastIndexOf('@'), typed = before.slice(at + 1).toLowerCase()
+  const done = [...members.values()].some(m => m.name.toLowerCase() + ' ' === typed)      // one was just picked
+  const open = at >= 0 && !done && !word.test(before[at - 1] || '') && box.selectionEnd === to
+  const all = open ? [...members.values()].filter(m => m.id !== me && m.here) : []
+  const fits = all.filter(m => m.name.toLowerCase().startsWith(typed)).concat(all.filter(m => !m.name.toLowerCase().startsWith(typed) && m.name.toLowerCase().includes(' ' + typed)))
+  Object.assign(picker, { at, list: fits, on: 0 }); drawPicker()
+}
+function drawPicker() {
+  const ul = $('tags'); ul.hidden = !picker.list.length
+  $('text').setAttribute('aria-expanded', !ul.hidden)
+  ul.replaceChildren(...picker.list.map((m, i) => {
+    const li = document.createElement('li'), s = document.createElement('small')
+    li.id = 'tag-' + i; li.setAttribute('role', 'option'); li.setAttribute('aria-selected', i === picker.on)
+    s.textContent = !m.agent ? 'Person' : m.owner === me ? 'Your agent' : m.open ? 'Agent' : `Answers ${members.get(m.owner)?.name}`
+    li.append(m.name, s); li.onpointerdown = e => { e.preventDefault(); pick(m) }
+    return li
+  }))
+  if (ul.hidden) $('text').removeAttribute('aria-activedescendant'); else { $('text').setAttribute('aria-activedescendant', 'tag-' + picker.on); ul.children[picker.on].scrollIntoView({ block: 'nearest' }) }
+}
+function pick(m) {
+  const box = $('text'), after = box.value.slice(box.selectionStart), start = box.value.slice(0, picker.at) + '@' + m.name + ' '
+  box.value = start + after.trimStart(); box.setSelectionRange(start.length, start.length); noPicker(); box.focus()
+  box.dispatchEvent(new Event('input'))
+}
+function noPicker() { picker.list = []; drawPicker() }
+$('text').addEventListener('input', offer)
+$('text').addEventListener('blur', noPicker)
+$('text').addEventListener('keydown', e => {
+  if (!picker.list.length || e.isComposing) return
+  const step = { ArrowDown: 1, ArrowUp: -1 }[e.key]
+  if (step) { picker.on = (picker.on + step + picker.list.length) % picker.list.length; drawPicker() }
+  else if (e.key === 'Enter' || e.key === 'Tab') pick(picker.list[picker.on])
+  else if (e.key === 'Escape') noPicker()
+  else return
+  e.preventDefault()
+})
 $('type').onsubmit = async e => {
   e.preventDefault()
   const text = $('text').value.trim()
   if (!text) return
-  try { await act('say', '', text); $('text').value = ''; voice.sent() } catch (err) { problem(err) }
+  try { await act('say', '', text); $('text').value = ''; noPicker(); voice.sent() } catch (err) { problem(err) }
 }
 
 // ---- buttons ----

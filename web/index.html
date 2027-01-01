@@ -51,7 +51,7 @@
       <button id="walkie" type="button" hidden></button><button id="aloud" type="button"></button>
       <button id="halt" type="button" hidden>Stop agent</button><span id="voice-state" role="status"></span>
     </div>
-    <form id="type"><input id="text" autocomplete="off" aria-label="Message" placeholder="Message the room"><button class="primary">Send</button></form>
+    <form id="type"><ul id="tags" role="listbox" aria-label="Who is it for?" hidden></ul><input id="text" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="tags" aria-expanded="false" aria-label="Message" placeholder="Message the room"><button class="primary">Send</button></form>
   </section>
   <iframe id="board" title="Board" src="/board.html" hidden></iframe>
 </div>

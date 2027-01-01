@@ -138,6 +138,7 @@ fn api(mut req: http.Request) -> http.Response needs { std.sys.Env, std.sys.Fs, 
         20 => { seen(c); return about(c)? }
         21 => {
             seen(c)
+            if c.who.agent { move_on(c.room, c.who.id, "")? }
             let p = events_for(c.room, c.who.id, after_of(std.text.from_utf8_lossy(req.query())))?
             return http.Response.text(200, p.lines.clone()).with_header("X-Next", "${p.next}").with_header("Cache-Control", "no-store")
         }
