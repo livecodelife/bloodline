@@ -123,7 +123,7 @@ fn use_tool(c: Caller, origin: str, tool: str, a: std.json.Value) -> Reply needs
             if word(a, "message").trim().is_empty() { return wrong("Say something.") }
             if word(a, "message").len() > 8_000 { return wrong("That message is too long.") }
             for m in members(c.room)?.all {
-                if m.name.lower() != word(a, "to").trim().lower() { continue }
+                if m.gone || m.name.lower() != word(a, "to").trim().lower() { continue }
                 let why = why_not(c, m)?
                 if !why.is_empty() { return wrong(why) }
                 return fine(if fresh(at(c.room, "seen-${m.id}"), 15_000) { "Sent. You will be told if it answers." } else { "Sent, but ${m.name} is not connected right now." })

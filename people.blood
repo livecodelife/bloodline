@@ -20,7 +20,7 @@ const CLOCK: str = "This computer's clock is off by more than five minutes. Set 
 const MOST_DEVICES: u64 = 8
 
 fn taken(all: Members, name: str) -> bool {
-    for m in all.all { if m.name.lower() == name.lower() { return true } }
+    for m in all.all { if !m.gone && m.name.lower() == name.lower() { return true } }
     false
 }
 
@@ -60,7 +60,7 @@ fn start_room(b: Join, title: str) -> http.Response needs { std.sys.Env, std.sys
 
 priv fn add_person(room: str, title: str, move all: Members, name: str, key: str) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
     let id = secret(4)?
-    let who = Member { id: id.clone(), name: name.clone(), agent: false, owner: id.clone(), tokens: Vec.new(), open: false, keys: [Vouched { pub: key.clone(), cert: "" }] }
+    let who = Member { id: id.clone(), name: name.clone(), agent: false, owner: id.clone(), tokens: Vec.new(), open: false, keys: [Vouched { pub: key.clone(), cert: "" }], gone: false }
     record(room, event("join", who, ""))?
     all.all.push(move who)
     let i = all.all.len() - 1
@@ -121,6 +121,24 @@ fn delete_room(c: Caller) -> http.Response needs { std.sys.Env, std.sys.Fs } fai
     http.Response.no_content()
 }
 
+/// Take one of your own agents out for good. Its key stops working at once; what it said and its cards stay.
+fn remove_agent(c: Caller, id: str) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let all = members(c.room)?
+    for i in 0..all.all.len() {
+        if all.all[i].id != id || !all.all[i].agent || all.all[i].gone { continue }
+        if all.all[i].owner != c.who.id { return no(403, "Only its owner can remove that agent.") }
+        all.all[i].gone = true
+        all.all[i].open = false
+        all.all[i].tokens = Vec.new()
+        let name = all.all[i].name.clone()
+        save(c.room, "people.json", all)?
+        std.sys.Fs.remove(at(c.room, "seen-${id}")) ?? ()
+        record(c.room, event("note", c.who, "${c.who.name} removed ${name}"))?
+        return http.Response.no_content()
+    }
+    no(404, "That agent is not in the room.")
+}
+
 /// An owner made a key for an agent and vouches for it. The next connector to hold that key gets in, once.
 fn invite(c: Caller, v: Vouched) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     if !hex_ok(v.pub, 64) || !signed_by(c.who.keys[0].pub, vouch(c.room, v.pub), v.cert) { return no(403, "Your browser's signature did not check out.") }
@@ -153,16 +171,18 @@ fn connect(b: Connect) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys
     let place = all.all.len()
     for i in 0..all.all.len() {
         if all.all[i].name.lower() != name.lower() { continue }
+        if all.all[i].gone && all.all[i].owner != owner { continue }
         if !all.all[i].agent || all.all[i].owner != owner { return no(409, "Something in the room already has that name. Pass --name to pick another.") }
         place = i
     }
     let mine = Vouched { pub: b.pub.clone(), cert: cert }
     if place == all.all.len() {
         if place >= MOST_PEOPLE { return no(409, "This room is full.") }
-        all.all.push(Member { id: secret(4)?, name: name.clone(), agent: true, owner: owner.clone(), tokens: Vec.new(), open: b.open, keys: [move mine] })
+        all.all.push(Member { id: secret(4)?, name: name.clone(), agent: true, owner: owner.clone(), tokens: Vec.new(), open: b.open, keys: [move mine], gone: false })
     } else {
         all.all[place].keys.push(move mine)
         all.all[place].open = b.open
+        all.all[place].gone = false
     }
     let r = match load<Room>(b.room, "room.json")? { .Some(r) => r, .None => return no(403, stale) }
     let owner_name = ""

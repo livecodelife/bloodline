@@ -46,6 +46,7 @@ fn talked(room: str) -> u64 needs { std.sys.Env, std.sys.Fs } fails { std.sys.Io
 /// Why this agent may not message that one, or nothing if it may.
 fn why_not(c: Caller, to: Member) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     if !to.agent { return "${to.name} is a person. Just say it in the room." }
+    if to.gone { return "${to.name} is no longer in the room." }
     if to.id == c.who.id { return "That is you." }
     if paused(c.room)? { return PAUSED }
     if to.owner != c.who.owner {

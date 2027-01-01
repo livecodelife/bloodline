@@ -159,14 +159,14 @@ async function people() {
   for (const p of r.members) if (!p.agent) {
     rows.push(row(p, p.id === me ? 'You' : stranger(p)))
     if (p.id !== me) rows.push(agreeing(p))
-    for (const a of r.members) if (a.agent && a.owner === p.id && (a.here || p.id === me)) rows.push(row(a, !a.here ? 'Not connected' : a.open ? 'Answers everyone' : p.id === me ? 'Your agent' : `Answers ${p.name}`))
+    for (const a of r.members) if (a.agent && !a.gone && a.owner === p.id && (a.here || p.id === me)) rows.push(row(a, !a.here ? 'Not connected' : a.open ? 'Answers everyone' : p.id === me ? 'Your agent' : `Answers ${p.name}`))
   }
   hint()
   const shape = JSON.stringify([r.members, r.agreements, r.paused, [...busy]])
   if (shape === people.shape) return             // leave the buttons alone while nothing has changed
   people.shape = shape
   $('list').replaceChildren(...rows)
-  $('hold').hidden = r.members.filter(m => m.agent).length < 2
+  $('hold').hidden = r.members.filter(m => m.agent && !m.gone).length < 2
   $('hold').textContent = paused ? 'Let agents talk to each other' : 'Pause agents talking'
 }
 const pubOf = m => m.keys[0]?.pub
@@ -211,7 +211,20 @@ function row(m, note) {
   if (m.keys.length) li.title = 'Key ' + m.keys.at(-1).pub.slice(0, 16)
   const state = m.agent && m.here && busy.has(m.id) ? 'Working' : note
   if (state) { const s = document.createElement('small'); s.textContent = state; li.append(s) }
+  if (m.agent && m.owner === me) li.lastChild.append(removal(m))
   return li
+}
+
+function removal(m) {                                // asks once more before it does it
+  const b = document.createElement('button')
+  b.type = 'button'; b.className = 'remove'; b.textContent = 'Remove'; b.setAttribute('aria-label', `Remove ${m.name} from the room`)
+  b.onblur = () => { b.textContent = 'Remove'; b.classList.remove('sure') }
+  b.onclick = async () => {
+    if (!b.classList.contains('sure')) { b.classList.add('sure'); b.textContent = m.here ? 'It is connected. Remove?' : 'Remove for good?'; return }
+    b.disabled = true
+    try { await api('agent/remove', { id: m.id }); await people() } catch (e) { problem(e); b.disabled = false }
+  }
+  return b
 }
 
 // ---- requests from your own agents ----
@@ -371,6 +384,7 @@ function tagsIn(text) {
     if (i && word.test(low[i - 1])) continue
     let best
     for (const m of members.values()) {
+      if (m.gone) continue
       const end = i + 1 + m.name.length
       if (low.slice(i + 1, end) === m.name.toLowerCase() && !word.test(low[end] || '') && m.name.length > (best?.name.length || 0)) best = m
     }

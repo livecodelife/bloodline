@@ -24,6 +24,7 @@ fn tagged(all: Members, text: str) -> Vec<str> {
         let best: u64 = 0
         let who = ""
         for m in all.all {
+            if m.gone { continue }
             let name = m.name.lower()
             let n = std.bytes.of_str(name)
             let end = i + 1 + n.len()
@@ -37,7 +38,7 @@ fn tagged(all: Members, text: str) -> Vec<str> {
     out
 }
 
-priv fn answers(m: Member, me: str) -> bool { m.agent && (m.owner == me || m.open) }
+priv fn answers(m: Member, me: str) -> bool { m.agent && !m.gone && (m.owner == me || m.open) }
 
 /// The agents that should act on what `me` just said, in order. `past` is what was said before, oldest first.
 /// `company` is whether other people are here.

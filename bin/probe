@@ -113,6 +113,13 @@ async function main() {
     ok('a name is used once, and one page stays', (await turn({ what: 'add', page: 'looks' })).code === 409 && (await turn({ what: 'remove', page: 'Looks' })).code === 204 && (await turn({ what: 'remove', page: 'Board' })).code === 409 && (await pages()).cards.length === 0)
     const room = (await tool(nova, 'read_room')).content[0].text; ok('agents can read the room', room.includes('Sam: what is left?') && !room.includes('rm x'))
     const again = await agent(sam, 'Atlas'); ok('an agent coming back keeps its place', again.id === atlas.id && (await go('/api/room', undefined, atlas.token)).code === 401)
+    // Removing an agent
+    const old = await agent(sam, 'Old one'), take = (id, who = sam) => go('/api/agent/remove', { id }, who.token); await act(old, 'reply', '', 'Before I went.')
+    ok("others can't remove your agent, nor can agents", (await take(old.id, ana)).code === 403 && (await take(old.id, again)).code === 403 && (await take(ana.id)).code === 404)
+    ok('you can, and it is cut off', (await take(old.id)).code === 204 && (await go('/api/events?after=0', undefined, old.token)).code === 401 && (await take(old.id)).code === 404)
+    const kept = (await go('/api/room', undefined, sam.token)).members.find(m => m.id === old.id); ok('what it said can still be checked', kept.gone === true && kept.keys.length === 1 && (await events(ana)).some(e => e.text === 'Before I went.'))
+    await act(sam, 'say', '', '@Old one hi'); ok('it gets no messages', !(await events(sam)).at(-1).to.includes(old.id) && (await tool(again, 'message_agent', { to: 'Old one', message: 'x' })).isError)
+    const new1 = await agent(ana, 'Old one'); ok('its name is free again', new1.got.code === 200 && new1.id !== old.id); await take(new1.id, ana); const back1 = await agent(sam, 'Old one'); ok('and it can come back', back1.id === old.id && (await go('/api/room', undefined, sam.token)).members.find(m => m.id === old.id).gone === false)
     // The room's name, and deleting it
     ok('anyone in it can rename the room', (await go('/api/room/rename', { name: 'Better plans' }, ana.token)).code === 204 && (await go('/api/room', undefined, sam.token)).name === 'Better plans' && (await go('/api/room/rename', { name: '  ' }, ana.token)).code === 400)
     ok('agents and people who did not start it cannot delete it', (await go('/api/room/delete', {}, atlas.token)).code !== 204 && (await go('/api/room/delete', {}, nova.token)).code === 403 && (await go('/api/room/delete', {}, ana.token)).code === 403 && (await go('/api/room', undefined, sam.token)).started === true)

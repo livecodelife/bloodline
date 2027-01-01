@@ -14,9 +14,10 @@ namespace rooms
 struct Room { name: str, salt: str, hash: str }
 
 /// Someone in the room. An agent's `owner` is the person who connected it; a person owns themselves. A
-/// person has one key for good. An agent gets a new one each time it connects; the last is current.
+/// person has one key for good. An agent gets a new one each time it connects; the last is current. One that its
+/// owner removed is `gone`, but its keys stay, so that what it said still checks out.
 @derive(std.Json)
-struct Member { id: str, name: str, agent: bool, owner: str, tokens: Vec<str>, open: bool, keys: Vec<Vouched> }
+struct Member { id: str, name: str, agent: bool, owner: str, tokens: Vec<str>, open: bool, keys: Vec<Vouched>, @std.Json(default) gone: bool }
 
 @derive(std.Json)
 struct Members { all: Vec<Member> }
@@ -193,7 +194,7 @@ fn end_of(room: str) -> u64 needs { std.sys.Env, std.sys.Fs } {
 
 fn letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b >= 128 }
 
-priv fn someone(id: str, name: str, agent: bool, owner: str) -> Member { Member { id: id.clone(), name: name.clone(), agent: agent, owner: owner.clone(), tokens: Vec.new(), open: false, keys: Vec.new() } }
+priv fn someone(id: str, name: str, agent: bool, owner: str) -> Member { Member { id: id.clone(), name: name.clone(), agent: agent, owner: owner.clone(), tokens: Vec.new(), open: false, keys: Vec.new(), gone: false } }
 
 test "private events stay private" {
     let who = someone("p1", "Sam", false, "p1")
