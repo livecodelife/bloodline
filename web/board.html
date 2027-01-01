@@ -31,7 +31,7 @@
   .card.wide { position:fixed; inset:0; z-index:2; margin:0; border:0; border-radius:0; display:flex; flex-direction:column; background:var(--bg) }
   .card.wide h2 { padding:10px 12px 10px 18px; font-size:15px; border-bottom:1px solid var(--line) } .card.wide iframe { flex:1; height:auto !important }
   .card h2 > span:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1 } .card h2 button { flex:none } .told { color:#f2e9dc; font-weight:400; padding:0 6px }
-  .goto { display:flex; align-items:center; gap:6px; margin:8px 10px 0; padding:8px 8px 8px 12px; border:1px solid var(--line); border-radius:8px; background:#262321; font-size:13px } .goto p { flex:1; min-width:0; margin:0 } .goto small { display:block; max-height:5.4em; overflow:auto; overflow-wrap:anywhere; color:var(--muted); font-size:12px } .goto .yes { color:#1a1512; background:#f2e9dc }
+  .goto { flex-wrap:wrap; display:flex; align-items:center; gap:6px; margin:8px 10px 0; padding:8px 8px 8px 12px; border:1px solid var(--line); border-radius:8px; background:#262321; font-size:13px } .goto p { flex:1; min-width:0; margin:0 } .goto small { display:block; max-height:5.4em; overflow:auto; overflow-wrap:anywhere; color:var(--muted); font-size:12px } .goto .yes { color:#1a1512; background:#f2e9dc }
   #empty { color:var(--muted); padding:24px 8px; text-align:center }
   @media (min-width:740px) {     /* as many columns as fit; each card takes as many small rows as it is high */
     body { padding:16px 20px; border-left:0 } #cards { display:grid; grid-template-columns:repeat(auto-fill, minmax(350px, 1fr)); grid-auto-rows:4px; column-gap:14px; align-items:start }
@@ -171,6 +171,7 @@
     onwide: on => post({wide: on}),
     onsend: (id, title, text) => post({send: `I clicked on the card "${title}": ${text}`}),
     onopen: url => window.webkit?.messageHandlers?.board ? post({open: url}) : window.open(url, '_blank', 'noopener,noreferrer'),
+    onreturn: () => {},
     onremove: id => post(id),
     onhide: () => post(null),
     onpages: change => post({pages: change}),
@@ -193,12 +194,13 @@
         if (s && s.film !== film) { s.el.remove(); shown.delete(c.id); if (wide === c.id) widen(null); s = null }
         if (!s) {
           const el = document.createElement('section'); el.className = 'card'
-          const h = document.createElement('h2'), name = document.createElement('span'), w = document.createElement('button'), x = document.createElement('button'), m = document.createElement('select'), f = document.createElement(film ? 'video' : 'iframe')
+          const h = document.createElement('h2'), name = document.createElement('span'), w = document.createElement('button'), x = document.createElement('button'), m = document.createElement('select'), f = document.createElement(film ? 'video' : 'iframe'), d = document.createElement('button')
           w.innerHTML = WIDE; w.className = 'widen'; w.title = 'Fill the window'; w.setAttribute('aria-label', w.title); w.onclick = () => widen(wide === c.id ? null : c.id)
           x.textContent = '×'; x.onclick = () => board.onremove(c.id)
           m.onchange = () => { const to = m.value; m.selectedIndex = 0; change('move', { page: '', to, id: c.id }) }
           if (film) { f.controls = f.playsInline = true; f.preload = 'metadata'; f.hidden = true } else f.setAttribute('sandbox', 'allow-scripts')
-          h.append(name, m, w, x); el.append(h, f); s = {el, name, w, x, f, h, m, film}; shown.set(c.id, s); heights.observe(el)
+          d.textContent = 'Edit'; d.className = 'edit'; d.title = 'Edit this design in Bleed'; d.onclick = () => edit(s)
+          h.append(name, d, m, w, x); el.append(h, f); s = {el, name, w, x, f, h, m, d, film}; shown.set(c.id, s); heights.observe(el)
         }
         if (known && c.page !== page && s.now !== now && !((c.kind === 'image' || film) && s.card?.content === '')) news.add(c.page)
         const places = JSON.stringify([pages, c.page])
@@ -206,16 +208,23 @@
           s.places = places; s.m.hidden = pages.length < 2; s.m.title = 'Move to another page'
           s.m.replaceChildren(...['Move', ...pages.filter(p => p !== c.page)].map((p, i) => { const o = new Option(p, p); if (!i) o.disabled = o.hidden = o.selected = true; return o }))
         }
-        s.card = c; s.m.setAttribute('aria-label', `Move ${c.title}`); s.name.textContent = c.title; s.x.setAttribute('aria-label', `Remove ${c.title}`); s.f.title = c.title
+        s.card = c; s.d.hidden = !/^https:\/\/bleed\.build\/app#s=[\w-]+$/.test(c.design || ''); if (s.d.hidden) s.el.querySelector('.goto[data-edit]')?.remove(); s.m.setAttribute('aria-label', `Move ${c.title}`); s.name.textContent = c.title; s.x.setAttribute('aria-label', `Remove ${c.title}`); s.f.title = c.title
         if (box.children[i] !== s.el) box.insertBefore(s.el, box.children[i] || null)
         if (s.now !== now) {                                          // cards that did not change keep running
           s.now = now
-          if (film) reel(s, c.content); else s.f.srcdoc = frame(c)
+          if (film) reel(s, c.content); else fill(s)
         }
       })
       for (const n of news) if (!pages.includes(n)) news.delete(n)
       news.delete(page); known = !!names; paint()
     },
+  }
+  // Chrome can lose what a frame is given while it is still loading what it had, so one waits for the other.
+  function fill(s) {
+    if (s.busy) { s.again = true; return }
+    const done = () => { if (s.busy !== late) return; clearTimeout(late); s.busy = 0; if (s.again) { s.again = false; fill(s) } }
+    const late = s.busy = setTimeout(done, 3000)
+    s.f.onload = done; s.f.srcdoc = frame(s.card)
   }
   // A video is a plain file, so it plays on the board itself. Its words, if it could not be shown, are ours.
   function reel(s, src) {
@@ -277,6 +286,19 @@
       yes.onclick = () => { row.remove(); board.onopen(url.href) }; no.onclick = () => row.remove()
       s.h.after(row); yes.focus()
     })
+  }
+  // A picture of a Bleed design opens in Bleed, with the design in the link. Saved there, the file can come back.
+  function edit(s) {
+    const old = s.el.querySelector('.goto'); old?.remove(); if (old?.dataset.edit) return
+    const row = document.createElement('div'), p = document.createElement('p'), more = document.createElement('small'), file = document.createElement('input')
+    const button = (text, run) => { const b = document.createElement('button'); b.textContent = text; b.onclick = run; return b }
+    row.className = 'goto'; row.dataset.edit = 1; file.type = 'file'; file.accept = '.bleed'; file.hidden = true
+    more.textContent = 'It opens in a new tab and is not uploaded. When you are done, choose Download as .bleed from the menu by its name there, and bring that file back here.'
+    p.append('Edit this design in Bleed', more)
+    file.onchange = () => { if (file.files[0]) { row.remove(); board.onreturn(s.card.id, file.files[0]) } }
+    const open = button('Open Bleed', () => board.onopen(s.card.design)); open.className = 'yes'
+    row.append(p, open, button('Bring back', () => file.click()), button('Close', () => row.remove()), file)
+    s.h.after(row); open.focus()
   }
 })()
 </script></body></html>

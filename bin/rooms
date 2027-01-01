@@ -22,6 +22,8 @@ if [ -x "$ROOMS_HEX" ] && [ -x "$ROOMS_VOICE/.venv/bin/python" ]; then
   ( while kill -0 $$ 2>/dev/null; do "$ROOMS_VOICE/.venv/bin/python" -I "$BUILD/worker.py" "$ROOMS_DIR/voice" 2>>"$ROOMS_DIR/voice.log"; sleep $((W = W < 60 ? W * 2 + 1 : 60)); done ) &
   VOICE=$!
 fi
+# The kernel holds on to the port for a moment after the last server has gone.
+for _ in $(seq 50); do (exec 3<>"/dev/tcp/127.0.0.1/$ROOMS_PORT") 2>/dev/null || break; sleep 0.1; done
 "$BUILD/rooms" serve &
 SERVER=$!
 trap 'kill $SERVER 2>/dev/null' INT TERM HUP

@@ -130,6 +130,7 @@ fn api(mut req: http.Request) -> http.Response needs { std.sys.Env, std.sys.Fs, 
         11 => return join(req.param(0) ?? "", req.json<Join>()?)?,
         12 => return connect(req.json<Connect>()?)?,
         19 => return take_picture(req.param(0) ?? "", req.param(1) ?? "", req.body_bytes())?,
+        38 => return take_design(req.param(0) ?? "", req.param(1) ?? "")?,
         13 => return take_box(req.param(0) ?? "")?,
         _ => {}
     }
@@ -162,6 +163,7 @@ fn api(mut req: http.Request) -> http.Response needs { std.sys.Env, std.sys.Fs, 
         29 => turn(c, req.json<PageChange>()?)?
         24 => rename_room(c, req.json<Named>()?.name)?
         25 => delete_room(c)?
+        37 => bring_back(c, req.param(0) ?? "", req.body_bytes())?
         36 => remove_agent(c, req.json<Target>()?.id)?
         27 => invite(c, req.json<Vouched>()?)?
         28 => put_box(req.json<Data>()?.data)?
@@ -209,6 +211,8 @@ layer Server: http.App needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.R
         b.add(.Get, "/api/picture/{id}", 18)?
         b.add(.Put, "/put/{room}/{code}", 19)?
         b.add(.Get, "/icon.png", 17)?
+        b.add(.Put, "/api/design/{pic}", 37)?
+        b.add(.Get, "/take/{room}/{id}", 38)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {

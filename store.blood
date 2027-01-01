@@ -48,7 +48,7 @@ struct Event {
 
 /// `asked` is the page its agent last asked for.
 @derive(std.Json)
-struct Card { id: str, title: str, kind: str, content: str, owner: str, by: str, @std.Json(default) page: str, @std.Json(default) asked: str }
+struct Card { id: str, title: str, kind: str, content: str, owner: str, by: str, @std.Json(default) page: str, @std.Json(default) asked: str, @std.Json(default) design: str, @std.Json(default) returned: str }
 
 @derive(std.Json)
 struct Board { cards: Vec<Card>, @std.Json(default) pages: Vec<str> }

@@ -36,7 +36,8 @@ where it starts a new agent in the background, whose requests appear in the room
 - The board has pages, shown as tabs. People add, rename and delete them and move cards between them; an agent can
   put a card on a page by name. Everyone has the same pages, and each person looks at the one they like. A dot
   marks a page where something changed.
-- A card can be text, a table, a picture or a small program, and can fill the window. Clicking a choice on your
+- A card can be text, a table, a picture, a video or a small program, and can fill the window. A link opens once you
+  have seen its real address. A picture of a [Bleed](https://bleed.build) design can be edited there and brought back. Clicking a choice on your
   own agent's card tells that agent; on someone else's card it only fills in your message box.
 - Passcodes and keys are stored only as hashes. Ten wrong passcodes close a room to new people for ten
   minutes; people already inside are not affected.

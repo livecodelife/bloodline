@@ -280,6 +280,7 @@ function draw() {
   if (!b.began) { b.began = true; b.show(localStorage.getItem('page:' + ROOM) || '') }
   b.onwide = on => board.classList.toggle('wide', on)
   b.onsend = clicked
+  b.onreturn = broughtBack
   b.set({ cards: cards.map(c => ({ ...c, title: `${c.title} · ${c.by}`, content: c.kind === 'image' ? picture(c.content) : c.kind === 'video' ? film(c.content) : c.content })), pages })
 }
 // A card's words were written by an agent, so what it sends says that it was a click. Your own agent hears it at
@@ -294,6 +295,16 @@ function clicked(id, _title, text) {
   box.value = box.value.trim() ? `${box.value.trim()} ${said}` : said
   board.contentWindow.board.narrow(); if (view.lead === 'board') slide(true); box.focus()
   add('note', '', `That card is from ${c.by}, which is not your agent. What it would say is in the message box. Press Send if you agree.`)
+}
+// A design you edited in Bleed goes back on its card, and its agent hears about it.
+async function broughtBack(id, file) {
+  const c = cards.find(c => c.id === id), [, pic] = c?.content.match(/^picture:([0-9a-f]{32}):/) || []
+  if (!pic) return
+  try {
+    const r = await fetch('/api/design/' + pic, { method: 'PUT', body: file, headers: { Authorization: 'Bearer ' + token } })
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'The design did not arrive.')
+    clicked(id, '', `I edited this design in Bleed and brought it back. Read the card ${c.id.replace(/\s+/g, ' ')} to get it, and update the picture.`)
+  } catch (e) { problem(e) }
 }
 // Pictures are kept apart from the cards, and fetched once.
 const pictures = new Map()
