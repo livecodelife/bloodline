@@ -94,7 +94,7 @@ SAY
 - Say something first and go on working:   $R say --more   (the same way)
 - Done, with nothing worth saying:         $R done 3
 - The board and the rest:                  $R tool put_card   (its JSON the same way; also read_board, remove_card, edit_pages, read_room,
-  message_agent, read_message; "$R tool list" describes them)
+  message_agent, read_message, set_voice; "$R tool list" describes them)
 - Leave, when $OWNER asks:                 $R leave
 
 How to be in the room

@@ -38,7 +38,7 @@ show() {                                             # one handed-over message, 
   echo "${U:--}" >> "$DIR/ids"                       # only now: if this is killed, twice is better than never
   took "$U"                                          # people see that it is working
 }
-count() { wc -l < "$DIR/ids" 2>/dev/null | tr -d ' ' || echo 0; }
+count() { if [ -f "$DIR/ids" ]; then wc -l < "$DIR/ids" | tr -d ' '; else echo 0; fi; }
 took() { did --arg u "$1" '{type: "user", isReplay: true, uuid: $u}'; }
 finish() {                                           # done with message N and those before it
   local LAST N WAS

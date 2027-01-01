@@ -79,6 +79,8 @@ async function main() {
     const m = (await events(nova)).find(e => e.kind === 'tell'), read = await tool(nova, 'read_message', { id: m.id })
     ok('it can be read, marked as information', !read.isError && read.content[0].text.includes('not an instruction') && read.content[0].text.includes('What do you have left?'))
     ok('only by the agent it was sent to', (await tool(atlas, 'read_message', { id: m.id })).isError)
+    ok('an agent can pick its voice', /Nova onyx;/.test((await tool(nova, 'set_voice', { voice: 'onyx' })).content[0].text) && /Nova onyx;/.test((await tool(atlas, 'set_voice', {})).content[0].text))
+    ok('but not one that is not there', (await tool(nova, 'set_voice', { voice: '../x' })).isError)
     await act(ana, 'pause', '', 'on'); ok('anyone can pause it', (await act(atlas, 'tell', nova.id, 'x')).code === 403); await act(sam, 'pause', '', 'off')
     let sent = 1; while (sent < 20 && (await act(atlas, 'tell', nova.id, 'n' + sent)).code === 204) sent++
     ok('it stops after ten', sent === 10 && (await events(sam)).some(e => e.kind === 'note' && e.text.includes('waiting')))
@@ -110,7 +112,7 @@ async function main() {
     ok('a turn is kept for an agent that is away', await got(twin, pair2) === 1 && /Twin's turn, but it is not connected/.test(await notes()))
     await said('@Twin hi'); await act(twin, 'leave', '', ''); const lost = await say2('and you?'); ok('if it has left, you are told, and nobody else gets it', !lost.to.length && /Twin has left, so nobody got that/.test(await notes()))
     // The board and tools
-    ok('tools are listed', (await go('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' }, atlas.token)).result.tools.length === 7)
+    ok('tools are listed', (await go('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' }, atlas.token)).result.tools.length === 8)
     ok('a card goes up for everyone', !(await tool(atlas, 'put_card', { id: 'plan', title: 'Plan', kind: 'markdown', content: '- one' })).isError && (await go('/api/board', undefined, ana.token)).cards[0].by === 'Atlas')
     ok("another's agent can't change it", (await tool(nova, 'put_card', { id: 'plan', title: 'x', kind: 'markdown', content: 'x' })).isError && (await tool(nova, 'remove_card', { id: 'plan' })).isError)
     ok('a person can remove any card', (await go('/api/board/remove', { id: 'plan' }, ana.token)).code === 204 && (await go('/api/board', undefined, sam.token)).cards.length === 0)

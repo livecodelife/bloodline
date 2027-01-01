@@ -12,16 +12,34 @@ struct Heard { text: str }
 const MOST_WAITING: u64 = 24
 const MOST_SAID: u64 = 1_500
 
-/// One voice each, so you can tell agents apart. After these they repeat.
-priv fn voice_of(nth: u64) -> str {
-    match nth % 6 {
-        0 => "am_michael"
-        1 => "bm_george"
-        2 => "am_fenrir"
-        3 => "am_puck"
-        4 => "bm_fable"
-        _ => "am_onyx"
+priv const VOICES: [str; 6] = ["am_michael", "bm_george", "am_fenrir", "am_puck", "bm_fable", "am_onyx"]
+
+/// What agent `id` speaks with: the voice it picked, or else one by the order agents came, so you can tell them
+/// apart. After these they repeat. Empty if there is no such agent.
+fn voice_for(all: Members, id: str) -> str {
+    let nth: u64 = 0
+    for m in all.all {
+        if !m.agent { continue }
+        if m.id == id { return if m.voice.is_empty() { VOICES[nth % 6].clone() } else { m.voice.clone() } }
+        nth += 1
     }
+    ""
+}
+
+/// Give the caller another voice, by its short name such as george. Says who has which.
+fn set_voice(c: Caller, name: str) -> Reply needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let all = members(c.room)?
+    let want = name.trim().lower()
+    let found = ""
+    for v in VOICES { if v[3..v.len()] == want { found = v.clone() } }
+    if found.is_empty() && !want.is_empty() { return wrong("There is no voice called ${want}. There are michael, george, fenrir, puck, fable and onyx.") }
+    if !found.is_empty() {
+        for m in mut all.all { if m.id == c.who.id { m.voice = found.clone() } }
+        save(c.room, "people.json", all)?
+    }
+    let out = "Voices now:"
+    for m in all.all { if m.agent { let v = voice_for(all, m.id); out = "${out} ${m.name} ${v[3..v.len()]}${if m.gone { " (removed)" } else { "" }};" } }
+    fine(out)
 }
 
 fn voice_path(name: str) -> str needs { std.sys.Env } { std.path.join(std.path.join(root(), "voice"), name) }
@@ -66,13 +84,7 @@ fn speak(c: Caller, s: Speak) -> http.Response needs { std.sys.Env, std.sys.Fs, 
     if !can_speak() { return no(503, "Voice is not running on this server.") }
     let text = s.text.replace("\n", " ").replace("\t", " ").trim()
     if text.is_empty() || text.len() > MOST_SAID { return no(400, "Nothing to say, or too much at once.") }
-    let voice = ""
-    let nth: u64 = 0
-    for m in members(c.room)?.all {
-        if !m.agent { continue }
-        if m.id == s.agent { voice = voice_of(nth) }
-        nth += 1
-    }
+    let voice = voice_for(members(c.room)?, s.agent)
     if voice.is_empty() { return no(404, "That agent has left.") }
     let id = std.text.from_utf8_lossy(std.bytes.of_str(hashed("${voice}\t${text}"))[0..32])
     let made = std.sys.Fs.exists(voice_path("say-${id}.wav"))? || std.sys.Fs.exists(voice_path("say-${id}.job"))?
@@ -88,6 +100,13 @@ fn sound(id: str) -> http.Response needs { std.sys.Env, std.sys.Fs } fails { std
     let path = voice_path("say-${id}.wav")
     if std.sys.Fs.exists(path)? { return http.Response.bytes(200, std.sys.Fs.read(path)?).with_content_type("audio/wav").with_header("Cache-Control", "no-store") }
     if std.sys.Fs.exists(voice_path("say-${id}.job"))? { http.Response.empty(202) } else { no(404, "There is no such sound.") }
+}
+
+test "an agent keeps the voice it picked, and others keep theirs" {
+    let all = Members { all: [someone("p1", "Sam", false, "p1"), someone("a1", "Atlas", true, "p1"), someone("a2", "Nova", true, "p1")] }
+    assert voice_for(all, "a1") == "am_michael" && voice_for(all, "a2") == "bm_george" && voice_for(all, "p1").is_empty()
+    all.all[2].voice = "am_onyx"
+    assert voice_for(all, "a1") == "am_michael" && voice_for(all, "a2") == "am_onyx"
 }
 
 test "recording ids are ours alone" {

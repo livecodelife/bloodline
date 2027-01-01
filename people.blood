@@ -60,7 +60,7 @@ fn start_room(b: Join, title: str) -> http.Response needs { std.sys.Env, std.sys
 
 priv fn add_person(room: str, title: str, move all: Members, name: str, key: str) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
     let id = secret(4)?
-    let who = Member { id: id.clone(), name: name.clone(), agent: false, owner: id.clone(), tokens: Vec.new(), open: false, keys: [Vouched { pub: key.clone(), cert: "" }], gone: false }
+    let who = Member { id: id.clone(), name: name.clone(), agent: false, owner: id.clone(), tokens: Vec.new(), open: false, keys: [Vouched { pub: key.clone(), cert: "" }], gone: false, voice: "" }
     record(room, event("join", who, ""))?
     all.all.push(move who)
     let i = all.all.len() - 1
@@ -178,7 +178,7 @@ fn connect(b: Connect) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys
     let mine = Vouched { pub: b.pub.clone(), cert: cert }
     if place == all.all.len() {
         if place >= MOST_PEOPLE { return no(409, "This room is full.") }
-        all.all.push(Member { id: secret(4)?, name: name.clone(), agent: true, owner: owner.clone(), tokens: Vec.new(), open: b.open, keys: [move mine], gone: false })
+        all.all.push(Member { id: secret(4)?, name: name.clone(), agent: true, owner: owner.clone(), tokens: Vec.new(), open: b.open, keys: [move mine], gone: false, voice: "" })
     } else {
         all.all[place].keys.push(move mine)
         all.all[place].open = b.open
