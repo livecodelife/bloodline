@@ -155,10 +155,14 @@
   // A card may ask to send at any moment. It only counts just after you clicked, and in that card: a click on the
   // board itself takes the focus away from whichever card had it.
   addEventListener('pointerdown', () => document.activeElement?.blur(), true)
-  function sent(s, text) {
+  // In the Mac app the card can be quicker to say it than the window is to get the focus, so wait a little for that.
+  function sent(s, text, until = Date.now() + 500, again) {
     text = text.replace(/\s+/g, ' ').trim().slice(0, 500)
+    if (!text || (s.waits && !again)) return
+    s.waits = false
     const yours = navigator.userActivation?.isActive && document.hasFocus() && document.activeElement === s.f
-    if (!text || !yours || Date.now() - last < 700) return
+    if (!yours && Date.now() < until) { s.waits = true; setTimeout(() => sent(s, text, until, true), 40); return }
+    if (!yours || Date.now() - last < 700) return
     last = Date.now()
     board.onsend(s.card.id, s.card.title.replace(/\s+/g, ' ').replace(/"/g, "'"), text)
     s.h.querySelector('.told')?.remove()
