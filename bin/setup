@@ -13,6 +13,8 @@ case "$OS-$(uname -m)" in Darwin-arm64|Linux-x86_64|Linux-aarch64) ;; *) echo "B
 [ -z "$SERVICE" ] || [ "$OS" = Linux ] || { echo "--service is for Linux. On a Mac, run bin/rooms." >&2; exit 1; }
 say() { echo; echo "== $*"; }
 sum() { { sha256sum "$1" 2>/dev/null || shasum -a 256 "$1" 2>/dev/null; } | cut -d' ' -f1; }
+# A download that stalls for 20 seconds is started again.
+get() { curl -fsSL --connect-timeout 20 --speed-limit 1000 --speed-time 20 --retry 5 "$1" -o "$2"; }
 TMP="$(mktemp -d)"; trap 'rm -r "${TMP:?}"' EXIT
 
 if [ "$OS" = Darwin ]; then
@@ -27,7 +29,7 @@ fi
 export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"
 if ! command -v blood >/dev/null; then
   say "Blood"
-  curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh -o "$TMP/blood.sh"
+  get https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh "$TMP/blood.sh"
   sh "$TMP/blood.sh" >/dev/null
 fi
 blood toolchain list 2>/dev/null | grep -qF "$BLOOD" || blood toolchain install "$BLOOD" >/dev/null
@@ -43,16 +45,16 @@ if [ -n "$SPEECH" ]; then
   else
     mkdir -p "$HOME/.local/bin" "$HOME/.local/share"
     chmod go-w "$HOME/.local" "$HOME/.local/bin" "$HOME/.local/share"    # Hex insists
-    command -v hex >/dev/null || { curl -fsSL https://anoma.ly/hex/install-linux.sh -o "$TMP/hex.sh"; sh "$TMP/hex.sh" >/dev/null; }
+    command -v hex >/dev/null || { get https://anoma.ly/hex/install-linux.sh "$TMP/hex.sh"; sh "$TMP/hex.sh" >/dev/null; }
     ls "$HOME"/.local/share/hex/models/*.gguf >/dev/null 2>&1 || hex model install
   fi
   mkdir -p "$VOICE/models"
-  command -v uv >/dev/null || { curl -fsSL https://astral.sh/uv/install.sh -o "$TMP/uv.sh"; sh "$TMP/uv.sh" >/dev/null 2>&1; }
+  command -v uv >/dev/null || { get https://astral.sh/uv/install.sh "$TMP/uv.sh"; sh "$TMP/uv.sh" >/dev/null 2>&1; }
   [ -x "$VOICE/.venv/bin/python" ] || uv venv -q --python 3.12 "$VOICE/.venv"
   uv pip install -q --python "$VOICE/.venv/bin/python" kokoro-onnx==0.7.0
   while read -r SUM F; do
     [ "$(sum "$VOICE/models/$F")" != "$SUM" ] || continue
-    curl -fsSL "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/$F" -o "$TMP/$F"
+    get "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/$F" "$TMP/$F"
     [ "$(sum "$TMP/$F")" = "$SUM" ] || { echo "$F did not arrive whole." >&2; exit 1; }
     mv "$TMP/$F" "$VOICE/models/$F"
   done <<'M'
@@ -65,7 +67,7 @@ fi
 mkdir -p "$HERE/connectors"
 while read -r SUM F; do
   [ "$(sum "$HERE/connectors/$F")" != "$SUM" ] || continue
-  curl -fsSL "https://github.com/livecodelife/bloodline/releases/download/connectors-1/$F" -o "$TMP/$F" && [ "$(sum "$TMP/$F")" = "$SUM" ] || { echo "Could not get $F, so agents on that kind of computer can't join." >&2; continue; }
+  get "https://github.com/livecodelife/bloodline/releases/download/connectors-1/$F" "$TMP/$F" && [ "$(sum "$TMP/$F")" = "$SUM" ] || { echo "Could not get $F, so agents on that kind of computer can't join." >&2; continue; }
   mv "$TMP/$F" "$HERE/connectors/$F"
 done < "$HERE/connectors.txt"
 

@@ -22,8 +22,8 @@ main() {
     *) echo "There is no connector for $(uname -sm) yet." >&2; exit 1 ;;
   esac
   mkdir -p "$HOME_DIR/logs"
-  curl -fsSL "$ORIGIN/get/rooms-$KIND" -o "$HOME_DIR/rooms.new" || { echo "That server has no connector for $KIND." >&2; exit 1; }
-  curl -fsSL "$ORIGIN/get/room-agent" -o "$HOME_DIR/room-agent.new"
+  curl -fsSL --speed-limit 1000 --speed-time 20 --retry 3 "$ORIGIN/get/rooms-$KIND" -o "$HOME_DIR/rooms.new" || { echo "That server has no connector for $KIND." >&2; exit 1; }
+  curl -fsSL --speed-limit 1000 --speed-time 20 --retry 3 "$ORIGIN/get/room-agent" -o "$HOME_DIR/room-agent.new"
   chmod 700 "$HOME_DIR/rooms.new" "$HOME_DIR/room-agent.new"
   mv "$HOME_DIR/rooms.new" "$HOME_DIR/rooms"; mv "$HOME_DIR/room-agent.new" "$HOME_DIR/room-agent"
   if [ -z "$FRESH" ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then ARGS+=(--resume "$CLAUDE_CODE_SESSION_ID"); fi
