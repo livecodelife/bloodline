@@ -42,11 +42,17 @@ function door(problem) {
   $('all-rooms').hidden = !ROOM || !Object.keys(identity.rooms()).length
   $('mine').hidden = !home; $('start').hidden = false; $('enter').hidden = home && !problem
   $('my-rooms').replaceChildren(...mine.map(([id, m]) => {
-    const li = document.createElement('li'), a = document.createElement('a'), b = document.createElement('button')
-    a.href = '/r/' + id; a.textContent = m.name; b.textContent = 'Edit'; b.setAttribute('aria-label', `Edit ${m.name}`); b.onclick = () => settings(id)
-    li.append(a, b); return li
+    const li = document.createElement('li'), a = document.createElement('a'), b = document.createElement('button'), n = document.createElement('span'), s = document.createElement('small')
+    n.className = 'name'; n.textContent = n.title = m.name; s.textContent = lastOpened(m.opened); n.append(s)
+    a.href = '/r/' + id; a.textContent = 'Open'; a.setAttribute('aria-label', `Open ${m.name}`); b.className = 'quiet'; b.textContent = 'Edit'; b.setAttribute('aria-label', `Edit ${m.name}`); b.onclick = () => settings(id)
+    li.append(n, b, a); return li
   }))
   if (!home) $(ROOM ? 'your-name' : 'room-name').focus()
+}
+function lastOpened(at) {
+  if (!at) return 'Not opened here yet'
+  const day = d => new Date(d.getFullYear(), d.getMonth(), d.getDate()), then = new Date(at), ago = Math.round((day(new Date()) - day(then)) / 864e5)
+  return ago < 1 ? 'Opened today' : ago === 1 ? 'Opened yesterday' : 'Opened ' + then.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 }
 function gone(why) {                                // the room was deleted
   for (const d of document.querySelectorAll('dialog[open]')) d.close()
@@ -410,7 +416,7 @@ function arrive() {
   }
 }
 
-function enter() { $('door').hidden = true; $('room').hidden = false; if (innerWidth <= 700) $('fold').click(); arrange(view.lead === 'talk' ? { open: false } : {}); $('text').focus(); follow() }
+function enter() { identity.keepRoom(ROOM, { opened: Date.now() }); $('door').hidden = true; $('room').hidden = false; if (innerWidth <= 700) $('fold').click(); arrange(view.lead === 'talk' ? { open: false } : {}); $('text').focus(); follow() }
 async function begin() {
   if (token) return enter()
   if (ROOM) try { token = (await knock('', '')).token; return enter() } catch (e) { if (e.status === 410) return gone('This room is gone'); if (e.status !== 403) return door(e.message) }
