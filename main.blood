@@ -195,7 +195,7 @@ fn api(mut req: http.Request) -> http.Response needs { std.sys.Env, std.sys.Fs, 
     }
 }
 
-const PAGE: str = "default-src 'self'; img-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+const PAGE: str = "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 
 layer Server: http.App needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {

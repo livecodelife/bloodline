@@ -93,7 +93,7 @@ const voice = (() => {
   let ear, yours = 0, wave = [1, 1, 1, 1, 1, 1, 1], moving = false
   function sway() {
     let level = yours
-    if (playing && !hearing) { ear.getFloatTimeDomainData(heard); level = Math.sqrt(heard.reduce((s, x) => s + x * x, 0) / heard.length) }
+    if (playing && !hearing) { playing.listen(heard); level = Math.sqrt(heard.reduce((s, x) => s + x * x, 0) / heard.length) }
     const talking = hearing || playing, to = talking ? 0.25 + Math.min(level * 6, 0.85) : 1
     wave = [wave[0] + (to - wave[0]) * 0.35, ...wave.slice(0, 6)]
     moving = !!talking || wave.some(w => Math.abs(w - 1) > 0.01)
@@ -144,6 +144,21 @@ const voice = (() => {
       }
     } catch (e) { if (mine === era) problem(e) }
   }
+  // Two ways to make a sound. In the Mac app, what goes through the audio context can stay silent after the
+  // headphones change, while an audio element is heard, as videos are.
+  function through(buf, done) {
+    if (!ear) { ear = ctx.createAnalyser(); ear.fftSize = 512; ear.connect(ctx.destination) }
+    const s = ctx.createBufferSource()
+    s.buffer = buf; s.connect(ear); s.onended = done; s.start()
+    return { stop: () => s.stop(), listen: out => ear.getFloatTimeDomainData(out) }
+  }
+  function element(buf, done) {
+    const data = buf.getChannelData(0), url = URL.createObjectURL(wav([data], buf.sampleRate, buf.sampleRate)), a = new Audio(url)
+    const end = () => { a.onended = a.onerror = null; a.pause(); URL.revokeObjectURL(url); done() }
+    a.onended = a.onerror = end
+    a.play().catch(end)
+    return { stop: end, listen: out => { const at = Math.floor(a.currentTime * buf.sampleRate); for (let i = 0; i < out.length; i++) out[i] = data[at + i] || 0 } }
+  }
   async function pump() {
     if (pumping) return
     pumping = true
@@ -151,8 +166,7 @@ const voice = (() => {
       const mine = era, { buf: coming, button } = line.shift(), buf = await coming, over = () => { if (mine === era && button && !line.some(l => l.button === button)) lit(null) }
       if (!buf || mine !== era || !ctx) { over(); continue }
       await new Promise(done => {
-        playing = ctx.createBufferSource(); playing.buffer = buf; if (!ear) { ear = ctx.createAnalyser(); ear.fftSize = 512; ear.connect(ctx.destination) }
-        playing.connect(ear); playing.onended = done; playing.start(); show()
+        playing = (device === 'mac' ? element : through)(buf, done); show()
         move()
       })
       playing = null; voice.spoken++; over(); show()
@@ -162,6 +176,11 @@ const voice = (() => {
   function silence() { era++; line = []; lit(null); if (playing) playing.stop() }
   function cutIn() { if (playing || line.length) { silence(); for (const id of busy) hushed.add(id) } }
   function tone() {
+    if (device === 'mac') {
+      const rate = 24000, b = ctx.createBuffer(1, rate * 0.2, rate), d = b.getChannelData(0)
+      for (let i = 0; i < d.length; i++) { const t = (i / rate) % 0.1; d[i] = Math.sin(2 * Math.PI * (i < d.length / 2 ? 660 : 990) * t) * 0.2 * Math.min(1, t / 0.01, (0.1 - t) / 0.03) }
+      element(b, () => {}); return
+    }
     const t = ctx.currentTime
     for (const [i, hz] of [660, 990].entries()) {
       const o = ctx.createOscillator(), g = ctx.createGain()
@@ -260,8 +279,8 @@ const voice = (() => {
     },
   }
 
-  function wav(parts, rate) {
-    const RATE = 16000, step = rate / RATE
+  function wav(parts, rate, RATE = 16000) {
+    const step = rate / RATE
     const all = new Float32Array(parts.reduce((n, p) => n + p.length, 0))
     let o = 0
     for (const p of parts) { all.set(p, o); o += p.length }
