@@ -4,7 +4,23 @@
 
 A web page where people share a conversation and a board, and each brings their own coding agent: Claude Code, Codex,
 OpenCode or another that can run commands.
-The server is written in Blood; the page is plain JavaScript.
+The server is written in Blood; the page is plain JavaScript. There is a Mac app too, for private calls with an agent
+on your own Mac.
+
+## The Mac app
+
+    curl -fsSL https://raw.githubusercontent.com/livecodelife/bloodline/main/bin/install-mac | bash
+
+It needs a Mac with Apple silicon, macOS 15 or later, and [Claude Code](https://claude.com/claude-code). The line puts
+Bloodline in Applications, gets a natural voice (about 500 MB), and gets [Hex](https://anoma.ly/hex), which writes down
+what you say, if you have Homebrew. Run it again to update. For a quick install that uses the Mac's own voice, end
+it with `| bash -s -- --light`; to take the app away, with `| bash -s -- --remove`.
+
+Calls in the app stay on your Mac, apart from what goes to Claude. Shared rooms are off until you turn them on. The
+app is not signed with an Apple developer certificate, so install it with this line: the Mac blocks a copy
+downloaded with a browser. Its source is in [`mac/`](mac/README.md).
+
+## The rooms
 
 On a Mac with Apple silicon, or on Linux:
 
@@ -64,7 +80,8 @@ requests appear in the room.
 | The part beside an agent | `agent.blood`, `bin/room` (a session that joined itself), `bin/room-agent` (one in the background) |
 | Calls | `calls.blood`, `web/call.js`, `bin/relay` |
 | Speech | `voice.blood`, `voice/worker.py`, `web/voice.js` |
-| The page | `web/`, and the board from `../bloodline/board/board.html` |
+| The page | `web/`; its board began as `mac/board/board.html` |
+| The Mac app | `mac/`, `bin/install-mac` |
 
 ## Who is who
 

@@ -1,0 +1,88 @@
+#!/bin/bash
+# Install the Bloodline app on a Mac with Apple silicon, or update it. Nothing here needs an administrator.
+#   curl -fsSL https://raw.githubusercontent.com/livecodelife/bloodline/main/bin/install-mac | bash
+# Add  -s -- --light   to leave out the natural voice (about 500 MB); the Mac's own voice is used instead.
+#      -s -- --remove  to put the app in the Trash. Your calls stay in ~/Library/Application Support/Bloodline.
+set -euo pipefail
+VERSION=mac-1 SUM=bfc5d62fde4f121932743d759295da21bb4f525239089c324d25632a3d014d13
+main() {
+  local LIGHT="" REMOVE="" TO="${BLOODLINE_TO:-}" VOICE="$HOME/.local/share/bloodline-voice" FROM A S F
+  for A in "$@"; do case "$A" in --light) LIGHT=1 ;; --remove) REMOVE=1 ;; *) echo "Unknown option $A" >&2; exit 2 ;; esac; done
+  [ "$(uname -s)" = Darwin ] || { echo "This is for Macs. For a server, see the README." >&2; exit 1; }
+  [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] || { echo "Bloodline needs a Mac with Apple silicon (M1 or later)." >&2; exit 1; }
+  [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ] || { echo "Bloodline needs macOS 15 or later." >&2; exit 1; }
+  if [ -z "$TO" ]; then
+    TO=/Applications
+    if [ ! -w "$TO" ] || { [ -d "$HOME/Applications/Bloodline.app" ] && [ ! -d "$TO/Bloodline.app" ]; }; then TO="$HOME/Applications"; fi
+  fi
+  LINK="$HOME/.local/bin/bloodline"
+  if [ -n "$REMOVE" ]; then
+    [ -d "$TO/Bloodline.app" ] || { echo "Bloodline is not in $TO."; exit 0; }
+    trash "$TO/Bloodline.app"
+    case "$(readlink "$LINK" 2>/dev/null)" in "$TO/Bloodline.app/"*) rm "$LINK" ;; esac
+    echo "Bloodline is in the Trash. Its voice, if you want that gone too, is in $VOICE."
+    exit 0
+  fi
+
+  TMP="$(mktemp -d)"; trap 'rm -r "${TMP:?}"' EXIT
+  say "Bloodline"
+  FROM="${BLOODLINE_FROM:-https://github.com/livecodelife/bloodline/releases/download/$VERSION/Bloodline-$VERSION.zip}"
+  get "$FROM" "$TMP/app.zip"
+  [ "$(sum "$TMP/app.zip")" = "$SUM" ] || { echo "The app did not arrive whole, so nothing was changed." >&2; exit 1; }
+  ditto -xk "$TMP/app.zip" "$TMP/new"
+  codesign --verify --strict "$TMP/new/Bloodline.app"
+  mkdir -p "$TO"
+  [ ! -d "$TO/Bloodline.app" ] || trash "$TO/Bloodline.app"
+  mv "$TMP/new/Bloodline.app" "$TO/"
+  echo "In $TO."
+  # The `bloodline` command, unless something else has that name already.
+  if [ ! -e "$LINK" ] && [ ! -L "$LINK" ] || [[ "$(readlink "$LINK")" == *"/Bloodline.app/Contents/Resources/bloodline" ]]; then
+    mkdir -p "$(dirname "$LINK")"; ln -sfn "$TO/Bloodline.app/Contents/Resources/bloodline" "$LINK"
+  fi
+
+  if [ -z "$LIGHT" ] && ! voice; then
+    echo "The natural voice could not be installed, so Bloodline uses the Mac's own. Run this again to retry." >&2
+  fi
+  if [ ! -d /Applications/Hex.app ] && [ ! -d "$HOME/Applications/Hex.app" ]; then
+    say "Hex, which writes down what you say"
+    if ! { command -v brew >/dev/null && brew install --cask anomalyco/tap/hex </dev/null; }; then echo "Get it from https://anoma.ly/hex"; fi
+    echo "Open Hex once, so that it gets its speech model. Until then you can type, but not talk."
+  fi
+  PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin" command -v claude >/dev/null || {
+    say "Claude Code"
+    echo "Bloodline talks to Claude Code, which is not installed here. Get it from https://claude.com/claude-code and sign in once."
+  }
+  say "Ready. Open Bloodline from Applications. It asks for the microphone the first time you join a call."
+}
+say() { echo; echo "== $*"; }
+sum() { shasum -a 256 "$1" | cut -d' ' -f1; }
+# A download that stalls for 20 seconds is started again.
+get() { curl -fL --progress-bar --connect-timeout 20 --speed-limit 1000 --speed-time 20 --retry 5 "$1" -o "$2"; }
+trash() {                                            # never deletes: an older copy can be put back
+  local T; T="$HOME/.Trash/Bloodline $(date +%Y-%m-%d\ %H.%M.%S).app"
+  mkdir -p "$HOME/.Trash"; mv "$1" "$T"
+}
+voice() {
+  local UV S F PY="$VOICE/.venv/bin/python"
+  say "The voice, Kokoro (about 500 MB the first time)"
+  mkdir -p "$VOICE/models" || return 1
+  if ! { [ -x "$PY" ] && "$PY" -Ic 'import kokoro_onnx' 2>/dev/null; }; then
+    UV="$(command -v uv || true)"
+    if [ -z "$UV" ] && [ -x "$HOME/.local/bin/uv" ]; then UV="$HOME/.local/bin/uv"; fi
+    if [ -z "$UV" ]; then                            # only for this; it does not stay
+      get https://github.com/astral-sh/uv/releases/latest/download/uv-aarch64-apple-darwin.tar.gz "$TMP/uv.tgz" && tar -xzf "$TMP/uv.tgz" -C "$TMP" || return 1
+      UV="$TMP/uv-aarch64-apple-darwin/uv"
+    fi
+    "$UV" venv -q --clear --python 3.12 "$VOICE/.venv" && "$UV" pip install -q --python "$PY" kokoro-onnx==0.7.0 || return 1
+  fi
+  while read -r S F; do
+    [ ! -f "$VOICE/models/$F" ] || [ "$(sum "$VOICE/models/$F")" != "$S" ] || continue
+    get "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/$F" "$TMP/$F" </dev/null || return 1
+    [ "$(sum "$TMP/$F")" = "$S" ] || { echo "$F did not arrive whole." >&2; return 1; }
+    mv "$TMP/$F" "$VOICE/models/$F" || return 1
+  done <<'M'
+7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5  kokoro-v1.0.onnx
+bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d  voices-v1.0.bin
+M
+}
+main "$@"

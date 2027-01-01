@@ -1,0 +1,11 @@
+#!/bin/bash
+# Bring a Claude Code agent on this Mac into a shared room, as the room's "Connect an agent" command would.
+# Usage: room-join LINK FOLDER [SESSION_TO_COPY]
+set -euo pipefail
+# An app opened from the Dock does not get the terminal's PATH.
+export PATH="$(/bin/zsh -lc 'print -r -- $PATH' 2>/dev/null || true):/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:$PATH"
+LINK="$1" FOLDER="$2" SESSION="${3:-}"
+unset CLAUDE_CODE_SESSION_ID
+S="$(curl -fsSL --max-time 30 "${LINK%%/r/*}/join.sh")" || { echo "Could not reach the rooms server." >&2; exit 1; }
+if [ -n "$SESSION" ]; then exec /bin/bash -c "$S" join.sh "$LINK" --resume "$SESSION"; fi
+exec /bin/bash -c "$S" join.sh "$LINK" "$FOLDER"

@@ -1,0 +1,323 @@
+/// Pure parts of the call: finding where speech starts and ends, and turning replies into
+/// sentences worth saying aloud. Nothing here touches the Mac, so all of it is tested directly.
+namespace call
+
+pub const RATE: u64 = 24_000
+pub const BLOCK: u64 = 480            // 20 ms
+const PRE: u64 = 20 * BLOCK           // keep 0.4 s from before the first loud block
+const END: u64 = 45                   // 0.9 s of quiet ends a turn
+const LONGEST: u64 = 60 * RATE
+
+pub struct Ear {
+    pre: Vec<f32> = Vec.new()
+    said: Vec<f32> = Vec.new()
+    floor: f32 = 0.004
+    level: f32 = 0.0
+    loud: u64 = 0
+    quiet: u64 = 0
+    voiced: u64 = 0
+    hearing: bool = false
+}
+
+@derive(Copy, Eq) pub enum Heard { Nothing, Started, Finished, TooShort }
+
+pub fn rms(block: [f32]) -> f32 {
+    let sum: f32 = 0.0
+    for x in block { sum += x * x }
+    std.f32.sqrt(sum / std.f32.max(block.len().to_f32(), 1.0))
+}
+
+/// Feed one 20 ms block. `speaking` is true while the agent's voice is playing: talking over it
+/// takes a little more, so what is left of its echo does not count as you.
+pub fn listen(mut e: Ear, block: [f32], speaking: bool) -> Heard {
+    let r = rms(block)
+    e.level = r
+    let bar = std.f32.max(0.01, e.floor * 3.5)
+    if speaking { bar = std.f32.max(bar * 1.8, 0.03) }
+    let on = r > bar
+    if !e.hearing {
+        e.floor = if r < e.floor { e.floor * 0.9 + r * 0.1 } else { std.f32.min(e.floor * 1.002 + 0.000001, 0.03) }
+        for x in block { e.pre.push(x) }
+        if e.pre.len() > PRE {
+            let kept: Vec<f32> = Vec.new()
+            for i in (e.pre.len() - PRE)..e.pre.len() { kept.push(e.pre[i]) }
+            e.pre = move kept
+        }
+        e.loud = if on { e.loud + 1 } else if e.loud > 0 { e.loud - 1 } else { 0 }
+        let needed: u64 = if speaking { 12 } else { 6 }
+        if e.loud < needed { return .Nothing }
+        e.hearing = true
+        e.said.clear()
+        for x in e.pre { e.said.push(x) }
+        e.pre.clear()
+        e.voiced = e.loud
+        e.quiet = 0
+        e.loud = 0
+        return .Started
+    }
+    for x in block { e.said.push(x) }
+    if on { e.voiced += 1; e.quiet = 0 } else { e.quiet += 1 }
+    if e.quiet < END && e.said.len() < LONGEST { return .Nothing }
+    e.hearing = false
+    if e.voiced >= 10 { .Finished } else { .TooShort }
+}
+
+/// Two short rising notes: the microphone is on, talk now.
+pub fn ready_tone() -> Vec<f32> {
+    let out: Vec<f32> = Vec.new()
+    for n in 0..4800u64 {
+        let hz: f32 = if n < 2400 { 660.0 } else { 990.0 }
+        let into = (n % 2400).to_f32()
+        let fade = std.f32.min(1.0, std.f32.min(into, 2400.0 - into) / 240.0)
+        // A sine, near enough: a parabola for each half wave.
+        let turn = into * hz / 24000.0
+        let x = (turn - std.f32.floor(turn)) * 2.0
+        let half = if x < 1.0 { x } else { x - 1.0 }
+        let wave = 4.0 * half * (1.0 - half)
+        out.push((if x < 1.0 { wave } else { 0.0 - wave }) * fade * 0.25)
+    }
+    move out
+}
+
+pub fn deafen(mut e: Ear) {
+    e.pre.clear()
+    e.said.clear()
+    e.hearing = false
+    e.loud = 0
+    e.level = 0.0
+}
+
+fn is_space(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' }
+
+/// Bytes of the first whole sentence in `text`, or 0 while it is still being written.
+pub fn sentence_end(text: str) -> u64 {
+    let b = std.bytes.of_str(text)
+    let n = b.len()
+    for i in 0..n {
+        if b[i] == '\n' { return i + 1 }
+        let stop = b[i] == '.' || b[i] == '!' || b[i] == '?'
+        if stop && i + 1 < n && is_space(b[i + 1]) { return i + 2 }
+    }
+    0
+}
+
+pub fn cut(text: str, from: u64, to: u64) -> str {
+    std.text.from_utf8_lossy(std.bytes.of_str(text)[from..to])
+}
+
+/// What to say for a piece of a reply: no Markdown marks, links by their label. Empty when nothing
+/// in it can be pronounced.
+pub fn sayable(text: str) -> str {
+    let b = std.bytes.of_str(text)
+    let out: Vec<u8> = Vec.new()
+    let words = false
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == ']' && i + 1 < b.len() && b[i + 1] == '(' {
+            while i < b.len() && b[i] != ')' { i += 1 }
+            i += 1
+            continue
+        }
+        let mark = c == '*' || c == '`' || c == '_' || c == '#' || c == '|' || c == '[' || c == ']' || c == '>'
+        if !mark {
+            out.push(if is_space(c) { ' ' } else { c })
+            if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 128 { words = true }
+        }
+        i += 1
+    }
+    if words { std.text.from_utf8_lossy(out).trim() } else { "" }
+}
+
+/// Split on spaces and punctuation, lower-cased: "Yes, allow it." is yes allow it.
+fn plain_words(text: str) -> str {
+    let out: Vec<u8> = Vec.new()
+    let gap = false
+    for c in std.bytes.of_str(text) {
+        let up = c >= 'A' && c <= 'Z'
+        let keep = up || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c >= 128
+        if c == '\'' { continue }
+        if !keep { gap = true; continue }
+        if gap && out.len() > 0 { out.push(' ') }
+        gap = false
+        out.push(if up { c + 32 } else { c })
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// The whole of what was said is a request to mute. Checked before anything reaches the agent.
+pub fn asks_to_mute(text: str) -> bool {
+    match plain_words(text) {
+        "mute" | "mute me" | "mute please" | "please mute" | "mute yourself" | "mute the mic" | "mute my mic" | "mute the microphone" | "mute the call" | "bloodline mute" => true
+        _ => false
+    }
+}
+
+/// How long to wait for more, in ticks, once you go quiet (on top of the 0.9 s that ends a piece).
+/// Hex ends a whole sentence with a mark, so without one you were probably mid-thought.
+pub fn patience(text: str) -> u64 {
+    let t = text.trim()
+    if t.ends_with(".") || t.ends_with("?") || t.ends_with("!") { 40 } else { 90 }
+}
+
+/// Whether something said is an answer to "allow or deny?". Only the whole phrase counts, so
+/// "allow the other one first" is a message for the agent and approves nothing.
+pub fn verdict(text: str) -> Option<bool> {
+    match plain_words(text) {
+        "allow" | "allow it" | "yes allow" | "yes allow it" | "allow that" => .Some(true)
+        "deny" | "deny it" | "no deny" | "no deny it" | "deny that" | "dont allow" | "dont allow it" | "no" => .Some(false)
+        _ => .None
+    }
+}
+
+/// Commands that only look, or make an empty file or folder. Anything a shell could read as more
+/// than one plain command is out.
+fn low_risk_command(command: str) -> bool {
+    for c in std.bytes.of_str(command) {
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+            || c == ' ' || c == '.' || c == '_' || c == '/' || c == '-' || c == '~'
+        if !ok { return false }
+    }
+    let w: Vec<str> = Vec.new()
+    for part in command.split(" ") { if !part.is_empty() { w.push(part.clone()) } }
+    if w.len() == 0 { return false }
+    if w[0] == "ls" || w[0] == "pwd" || w[0] == "wc" || w[0] == "touch" || w[0] == "mkdir" { return true }
+    if w[0] != "git" || w.len() < 2 { return false }
+    if w[1] != "status" && w[1] != "log" && w[1] != "diff" { return false }
+    for i in 2..w.len() {
+        if w[i].starts_with("-") && w[i] != "--oneline" && w[i] != "--stat" { return false }
+    }
+    true
+}
+
+/// What may be allowed by voice. A misheard word can approve these, so they must be things that
+/// lose nothing and send nothing private. Everything not named here needs a click.
+pub fn low_risk(tool: str, command: str, url: str) -> bool {
+    match tool {
+        "Bash" => low_risk_command(command)
+        "Glob" | "WebSearch" => true
+        "mcp__blood-browser__goto" => url.starts_with("https://") && url.len() < 200 && !url.contains("?") && !url.contains("@") && !url.contains("#")
+        "mcp__blood-browser__markdown" | "mcp__blood-browser__links" | "mcp__blood-browser__tree"
+        | "mcp__blood-browser__elements" | "mcp__blood-browser__find" | "mcp__blood-browser__scroll"
+        | "mcp__blood-browser__screenshot" | "mcp__blood-browser__wait" | "mcp__blood-browser__structured_data" => true
+        _ => false
+    }
+}
+
+/// One user turn as a Claude Code stream-json line.
+pub fn user_line(text: str) -> str {
+    let quoted = std.json.encode(text)
+    "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":${quoted}}}\n"
+}
+
+/// The answer to a permission request.
+pub fn approval_line(request_id: str, allow: bool) -> str {
+    let id = std.json.encode(request_id)
+    let verdict = if allow {
+        "{\"behavior\":\"allow\"}"
+    } else {
+        "{\"behavior\":\"deny\",\"message\":\"The user declined this on the call.\"}"
+    }
+    "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":${id},\"response\":${verdict}}}\n"
+}
+
+/// How many bytes of `chunk` are whole lines.
+pub fn whole_lines(chunk: [u8]) -> u64 {
+    let n = chunk.len()
+    while n > 0 {
+        if chunk[n - 1] == '\n' { return n }
+        n -= 1
+    }
+    0
+}
+
+priv fn tone(level: f32) -> Vec<f32> {
+    let v: Vec<f32> = Vec.new()
+    for i in 0..BLOCK { v.push(if i % 2 == 0 { level } else { 0.0 - level }) }
+    move v
+}
+
+priv fn feed(mut e: Ear, level: f32, blocks: u64, speaking: bool) -> Heard {
+    let last = Heard.Nothing
+    let t = tone(level)
+    for _ in 0..blocks {
+        let h = listen(mut e, t, speaking)
+        if h != .Nothing { last = h }
+    }
+    last
+}
+
+test "a turn starts with speech and ends after a pause" {
+    let e = Ear {}
+    assert feed(mut e, 0.001, 50, false) == .Nothing
+    assert feed(mut e, 0.1, 30, false) == .Started
+    assert feed(mut e, 0.001, 44, false) == .Nothing
+    assert feed(mut e, 0.001, 1, false) == .Finished
+    assert e.said.len() > 30 * BLOCK
+}
+
+test "a knock is not a turn" {
+    let e = Ear {}
+    let _ = feed(mut e, 0.001, 50, false)
+    assert feed(mut e, 0.1, 7, false) == .Started
+    assert feed(mut e, 0.001, 45, false) == .TooShort
+}
+
+test "the agent's leftover echo does not interrupt it, a voice does" {
+    let e = Ear {}
+    let _ = feed(mut e, 0.001, 50, true)
+    assert feed(mut e, 0.017, 100, true) == .Nothing
+    assert feed(mut e, 0.12, 12, true) == .Started
+}
+
+test "sentences are spoken once they are whole" {
+    assert sentence_end("Hello there") == 0
+    assert sentence_end("Version 3.9 is") == 0
+    assert cut("Done. Next", 0, sentence_end("Done. Next")) == "Done. "
+}
+
+test "an unfinished thought gets longer, and only a bare mute mutes" {
+    assert patience("Do it now.") < patience("Do it because the")
+    assert asks_to_mute("Mute.") && asks_to_mute("Mute me")
+    assert !asks_to_mute("The mute button is broken.") && !asks_to_mute("")
+}
+
+test "marks are not read aloud" {
+    assert sayable("**Done**, see [the page](https://example.com/x).") == "Done, see the page."
+    assert sayable("---") == ""
+}
+
+test "only a whole answer counts" {
+    assert verdict("Allow.") == .Some(true)
+    assert verdict("Yes, allow it!") == .Some(true)
+    assert verdict("Don't allow it.") == .Some(false)
+    assert verdict("No.") == .Some(false)
+    assert verdict("Allow the other one first") == .None
+    assert verdict("Aloud") == .None
+    assert verdict("yes") == .None
+    assert verdict("") == .None
+}
+
+test "voice can only allow harmless things" {
+    assert low_risk("Bash", "ls -la ~/workspace", "")
+    assert low_risk("Bash", "git log --oneline", "")
+    assert low_risk("mcp__blood-browser__goto", "", "https://example.com/docs")
+    for bad in ["rm -rf build", "ls; rm x", "ls && rm x", "touch a > b", "ls $(rm x)", "ls\nrm x", "git push", "git diff --output=x", "git -c a=b status", "cat .env", "curl example.com", "lsof", ""] {
+        assert !low_risk("Bash", bad, "")
+    }
+    assert !low_risk("mcp__blood-browser__goto", "", "https://example.com/?q=secret")
+    assert !low_risk("mcp__blood-browser__goto", "", "http://192.168.1.1/")
+    for bad in ["Write", "Edit", "Read", "mcp__blood-browser__click", "mcp__blood-browser__fill", "mcp__blood-browser__evaluate", "Anything"] {
+        assert !low_risk(bad, "ls", "https://example.com")
+    }
+}
+
+test "messages stay on one line and declining never allows" {
+    assert user_line("say \"hi\"\nnow") == "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"say \\\"hi\\\"\\nnow\"}}\n"
+    assert !approval_line("r1", false).contains("allow")
+}
+
+test "only whole lines are read" {
+    assert whole_lines(std.bytes.of_str("a\nb\nhal")) == 4
+    assert whole_lines(std.bytes.of_str("half")) == 0
+}

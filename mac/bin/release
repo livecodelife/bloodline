@@ -1,0 +1,10 @@
+#!/bin/bash
+# Pack build/Bloodline.app for people to install. Usage: bin/release N
+# Then: gh release create mac-N build/Bloodline-mac-N.zip --latest=false, and put N and the sum in ../bin/install-mac.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+ZIP="build/Bloodline-mac-${1:?Which number?}.zip"
+codesign --verify --strict build/Bloodline.app
+rm -f "$ZIP"
+ditto -ck --keepParent --norsrc --noextattr build/Bloodline.app "$ZIP"
+shasum -a 256 "$ZIP"

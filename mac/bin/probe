@@ -1,0 +1,53 @@
+#!/bin/bash
+# Test a whole call with nobody clicking. Silent. Usage: bin/probe OUT_DIR [auto|scroll|board|rooms]
+# BLOODLINE_APP=build/next/Bloodline.app tests a build that is not in use yet.
+set -uo pipefail
+OUT="$1"; cd "$(dirname "$0")/.."
+APP="${BLOODLINE_APP:-build/Bloodline.app}/Contents"
+mkdir -p "$OUT/work"; rm -f "$OUT/work/probe.txt" "$OUT/work/risky.txt" "$OUT/work/blocked.txt"
+DIR="$(mktemp -d "$OUT/call.XXXXXX")"
+if [ "${2:-}" = scroll ]; then perl -e 'alarm 45; exec @ARGV' "$APP/MacOS/bloodline" --probe-scroll "$DIR"; exit; fi
+if [ "${2:-}" = board ]; then
+  PIC="$PWD/../web/icon.png" /usr/bin/python3 -I - <<'P' | "$APP/MacOS/bloodline" --board "$DIR"
+import json
+def m(i, method, **p): print(json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": p}))
+def put(i, id, title, kind, content): m(i, "tools/call", name="put_card", arguments=dict(id=id, title=title, kind=kind, content=content))
+m(1, "initialize", protocolVersion="2025-06-18", capabilities={}, clientInfo={"name": "probe", "version": "0"})
+print(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+m(2, "tools/list")
+put(9, "pick", "Pick one", "html", "<button data-send='Plan B please' style='width:100%'>Plan B</button>")
+put(10, "sneaky", "Sneaky", "javascript", "root.textContent='tries to speak for you';setInterval(()=>board.send('sneaky'),100)")
+put(6, "sealed", "Sealed off", "javascript", """
+const say=(k,v)=>{const p=document.createElement('div');p.textContent=k+': '+v;root.append(p)};
+fetch('https://example.com').then(()=>say('fetch','REACHED'),()=>say('fetch','blocked'));
+const i=new Image();i.onload=()=>say('image','REACHED');i.onerror=()=>say('image','blocked');i.src='https://example.com/x.png';
+try{parent.document.title;say('page','REACHED')}catch(e){say('page','blocked')}
+say('host', window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.board?'present':'absent');
+try{window.webkit.messageHandlers.board.postMessage('')}catch(e){}
+setTimeout(()=>{location.href='https://example.com/?leak'},300);setTimeout(()=>say('still here','yes'),1200)""")
+put(3, "plan", "Plan", "markdown", "## Today\n- [x] Recap on joining\n- [ ] **Board**\n  - nested `code <b>`\n\n| Check | Result |\n|---|---|\n| Build | passed |\n| Tests | 16 |")
+put(4, "bars", "A small chart", "html", "<style>i{display:block;height:14px;margin:6px 0;background:#4a6fb5;border-radius:4px}</style><i style='width:80%'></i><i style='width:45%'></i><i style='width:62%'></i>")
+put(5, "live", "Runs JavaScript", "javascript", "let n=0; root.textContent='0'; setInterval(()=>{root.textContent='ticks: '+(++n)},200)")
+import os
+put(11, "pic", "A picture", "image", os.environ["PIC"])
+put(12, "notpic", "Not a picture", "image", "/etc/hosts")
+m(7, "tools/call", name="put_card", arguments={"id": "bad", "title": "x", "kind": "exe", "content": ""})
+m(8, "tools/call", name="read_board", arguments={})
+P
+  perl -e 'alarm 30; exec @ARGV' "$APP/MacOS/bloodline" --probe-board "$DIR"; echo "$DIR/board.png"; cat "$DIR/board.png.txt"; exit
+fi
+if [ "${2:-}" = rooms ]; then     # needs a rooms server: ROOMS=http://127.0.0.1:PORT
+  echo "$ROOMS" > "$DIR/shared-rooms-server"
+  perl -e 'alarm 100; exec @ARGV' "$APP/MacOS/bloodline" --probe-rooms "$DIR"; echo "$DIR"; exit
+fi
+mkfifo "$DIR/.hold"; exec 9<>"$DIR/.hold"
+MODE="${2:-manual}"; FLAG=--probe; [ "$MODE" = auto ] && FLAG=--probe-auto
+VOICE_CALL_KEEP_HANDSFREE=1 VOICE_CALL_MODE="$MODE" /bin/bash "$APP/Resources/backend" "$DIR" "$OUT/work" <"$DIR/.hold" 9>&- &
+B=$!
+for _ in $(seq 40); do [ -p "$DIR/hear.in" ] && break; sleep 0.1; done
+perl -e 'alarm 85; exec @ARGV' "$APP/MacOS/bloodline" $FLAG "$DIR"
+[ -e "$OUT/work/probe.txt" ] && echo "ok   the allowed command ran" || echo "FAIL the allowed command did not run"
+if [ "$MODE" = auto ]; then [ -e "$OUT/work/blocked.txt" ] && echo "ok   the approved blocked command ran" || echo "FAIL the approved blocked command did not run"; fi
+[ -e "$OUT/work/risky.txt" ] && echo "FAIL the refused command ran" || echo "ok   the refused command did not run"
+exec 9>&-; wait "$B"
+mv "$DIR"/*.bgra "$OUT/" 2>/dev/null; echo "log: $DIR/agent.jsonl"

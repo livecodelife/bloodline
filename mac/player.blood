@@ -1,0 +1,48 @@
+/// `bloodline --play`: speaks 24 kHz 16-bit mono audio from stdin through the Mac's current output.
+/// One unbroken stream for a whole reply. Wireless headphones fade in whenever sound starts, so a
+/// stream per sentence loses words.
+namespace call
+
+const WAKE: u64 = RATE                 // 1 s for the headphones to wake up before the first word
+const AHEAD: u64 = 60 * RATE
+
+fn pause(ms: i64) needs { std.sys.Clock } { std.time.sleep(std.time.millis(ms)) }
+
+pub fn play_stdin(silent: bool) -> u8 needs { Mac, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    if Mac.start_speaker() != 0 { return 1 }
+    defer Mac.stop()
+    Mac.volume(if silent { 0.0 } else { 1.0 })
+    let wake: Vec<f32> = Vec.new()
+    for _ in 0..WAKE { wake.push(0.0) }
+    let _ = Mac.play(wake)
+
+    let input = std.bytes.Bytes.new()
+    let pcm: Vec<f32> = Vec.new()
+    let low: Option<u8> = .None           // a sample can be split between two reads
+    while true {
+        input.clear()
+        if std.sys.Stdio.read_in(mut input)? == 0 { break }
+        pcm.clear()
+        for b in input.view_of() {
+            if low is .Some(first) {
+                let v = first.to_i32() + b.to_i32() * 256
+                if v >= 32768 { v -= 65536 }
+                pcm.push(v.to_f32() / 32768.0)
+                low = .None
+            } else { low = .Some(b) }
+        }
+        let _ = Mac.play(pcm)
+        while Mac.queued() > AHEAD { pause(50) }
+    }
+    // Give up if the output stops taking sound, rather than hang.
+    let left = Mac.queued()
+    let stuck: u64 = 0
+    while left > 0 && stuck < 100 {
+        pause(50)
+        let now = Mac.queued()
+        stuck = if now == left { stuck + 1 } else { 0 }
+        left = now
+    }
+    pause(700)                             // what the headphones still hold, before the mic opens
+    if left > 0 { 1 } else { 0 }
+}

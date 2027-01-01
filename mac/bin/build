@@ -1,0 +1,41 @@
+#!/bin/bash
+# Build "build/Bloodline.app". `bin/build next` builds build/next/Bloodline.app instead, which
+# `bin/bloodline` swaps in the next time it opens the app, so a call in progress is not disturbed.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.blood/bin:$PATH"
+APP="build/${1:+$1/}Bloodline.app"
+# The browser the agent uses. MIT, https://github.com/context-dot-dev/blood-browser
+SUM=99c524a7a932ea9b488ee0bec560ad8a389326d085e4774e954b72915f71bd84 FROM=https://github.com/context-dot-dev/blood-browser/releases/download/v0.1.12
+if [ "$(shasum -a 256 tools/blood-browser 2>/dev/null | cut -d' ' -f1)" != "$SUM" ]; then
+  mkdir -p tools
+  curl -fsSL "$FROM/NOTICES.txt" -o tools/blood-browser-NOTICES.txt
+  curl -fL --progress-bar --speed-limit 1000 --speed-time 20 --retry 5 "$FROM/blood-browser-macos-arm64.gz" -o tools/blood-browser.gz
+  gunzip -c tools/blood-browser.gz > tools/blood-browser.new; rm tools/blood-browser.gz
+  [ "$(shasum -a 256 tools/blood-browser.new | cut -d' ' -f1)" = "$SUM" ] || { echo "blood-browser did not arrive whole." >&2; exit 1; }
+  chmod 755 tools/blood-browser.new; mv tools/blood-browser.new tools/blood-browser
+fi
+blood test
+blood lint
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+blood build call.main --release -o "$APP/Contents/MacOS/bloodline"
+cp bin/backend bin/room-join bin/earlier bin/bloodline voice/speaker.py voice/prompt.txt tools/blood-browser tools/blood-browser-NOTICES.txt "$APP/Contents/Resources/"
+cp art/Bloodline.icns "$APP/Contents/Resources/Bloodline.icns"
+cp board/board.html "$APP/Contents/Resources/board.html"
+cat > "$APP/Contents/Info.plist" <<'P'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.bloodline</string>
+<key>CFBundleName</key><string>Bloodline</string>
+<key>CFBundleExecutable</key><string>bloodline</string>
+<key>CFBundleIconFile</key><string>Bloodline</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>LSMinimumSystemVersion</key><string>15.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>Bloodline listens while you are on a call with your agent.</string>
+</dict></plist>
+P
+codesign --force --sign - "$APP"
+echo "Built $APP"

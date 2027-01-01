@@ -1,0 +1,245 @@
+<!doctype html>
+<!-- The board: cards an agent puts beside the call. The same page is meant for the Mac window and a web
+     app. Whoever hosts it calls `board.set({cards: [{id, title, kind, content, page}], pages: [names]})` and listens for
+     `board.onremove(id)`, `board.onhide()`, `board.onwide(on)` when a card fills the window, and
+     `board.onsend(id, title, text)` when you click something in a card that talks to its agent. Pages are tabs:
+     `board.onpages({what, page, to, id})` asks for a change to them (see pages.blood), `board.onpage(name)` says which
+     one you look at, and `board.show(name)` goes to one. `board.lead(true)` says that
+     the board is the main view, which has no button to hide it. Cards are untrusted: each runs in its own sandboxed frame with no network. -->
+<html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; frame-src 'none'; form-action 'none'; base-uri 'none'">
+<style>
+  /* Bone: warm darks, warm white to press, red only for the logo and for agents talking */
+  :root { color-scheme: dark; --bg:#1a1817; --card:#12100f; --line:#302c2a; --text:#f5f0ea; --muted:#a59d95; }
+  * { box-sizing: border-box }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:14px/1.45 -apple-system, system-ui, sans-serif }
+  body { overflow-y:auto; padding:16px; border-left:1px solid var(--line) }
+  header { position:sticky; top:-16px; z-index:1; margin:0 -4px 10px; padding:8px 4px 4px; background:var(--bg); color:var(--muted); font-weight:600; font-size:13px }
+  header > div { display:flex; align-items:center; gap:2px } #tabs { display:flex; gap:2px; overflow-x:auto; scrollbar-width:none; min-width:0 } #hide { margin-left:auto; flex:none }
+  #tabs button { position:relative; flex:none; max-width:200px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:5px 11px } #tabs [aria-selected=true] { color:var(--text); background:#262321 }
+  #tabs [aria-selected=true]::after { content:'▾'; margin-left:6px; color:var(--muted) } #tabs .news::after { content:''; display:inline-block; width:6px; height:6px; margin-left:7px; border-radius:50%; background:#e9c9a8; vertical-align:2px }
+  #tools { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0 4px } #tools[hidden], .card[hidden] { display:none } #tools button { border:1px solid var(--line) } #tools button.sure { color:#1a1512; background:#f2e9dc }
+  #tools input { flex:1; min-width:120px; max-width:280px; font:inherit; font-weight:400; color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:6px; padding:4px 10px; outline-color:#f2e9dc }
+  .card h2 select { flex:none; width:52px; font:inherit; font-weight:400; color:var(--muted); background:none; border:0; border-radius:6px; padding:4px; appearance:none; -webkit-appearance:none; cursor:pointer } .card h2 select:hover, .card h2 select:focus-visible { color:var(--text); background:var(--line); outline:none } select option { color:var(--text); background:#262321 }
+  button { font:inherit; color:var(--muted); background:none; border:0; padding:4px 8px; border-radius:6px; cursor:pointer }
+  button:hover, button:focus-visible { color:var(--text); background:var(--line); outline:none }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; margin-bottom:12px; overflow:hidden }
+  .card h2 { display:flex; justify-content:space-between; align-items:center; margin:0; padding:8px 8px 0 14px; font-size:13px; font-weight:600 }
+  iframe { display:block; width:100%; height:40px; border:0 }
+  .card.wide { position:fixed; inset:0; z-index:2; margin:0; border:0; border-radius:0; display:flex; flex-direction:column; background:var(--bg) }
+  .card.wide h2 { padding:10px 12px 10px 18px; font-size:15px; border-bottom:1px solid var(--line) } .card.wide iframe { flex:1; height:auto !important }
+  .card h2 > span:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1 } .card h2 button { flex:none } .told { color:#f2e9dc; font-weight:400; padding:0 6px }
+  #empty { color:var(--muted); padding:24px 8px; text-align:center }
+  @media (min-width:740px) {     /* as many columns as fit; each card takes as many small rows as it is high */
+    body { padding:16px 20px; border-left:0 } #cards { display:grid; grid-template-columns:repeat(auto-fill, minmax(350px, 1fr)); grid-auto-rows:4px; column-gap:14px; align-items:start }
+    .card { grid-row-end:span var(--rows, 30); min-width:0 }
+  }
+</style></head><body>
+<header><div><div id="tabs" role="tablist" aria-label="Pages"></div><button id="add" aria-label="Add a page" title="Add a page">+</button><button id="hide" aria-label="Hide board" title="Hide board"><svg width="16" height="13" viewBox="0 0 16 13" fill="none" stroke="currentColor" stroke-width="1.4" style="vertical-align:-2px"><rect x=".7" y=".7" width="14.6" height="11.6" rx="2.4"/><path d="M10.2 1v11"/></svg></button></div><form id="tools" hidden></form></header>
+<main id="cards"></main><p id="empty">Nothing here yet. Ask the agent to put something on the board.</p>
+<script>
+(() => {
+  const POLICY = document.querySelector('meta[http-equiv]').content
+  const STYLE = `:root{color-scheme:dark}*{box-sizing:border-box}html,body{margin:0;background:transparent;color:#f5f0ea;font:14px/1.5 -apple-system,system-ui,sans-serif}
+    body{padding:10px 14px 14px;overflow-wrap:anywhere}h1,h2,h3{line-height:1.25;margin:.6em 0 .35em;font-size:1.05em}h1{font-size:1.25em}p,ul,ol,pre,table,blockquote{margin:.5em 0}ul,ol{padding-left:1.3em}
+    a{color:#e9c9a8}code{font:12px ui-monospace,monospace;background:#262321;padding:1px 4px;border-radius:4px}pre{background:#262321;padding:10px;border-radius:8px;overflow-x:auto}pre code{padding:0;background:none}
+    table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid #302c2a;padding:5px 8px 5px 0;text-align:left}th{color:#a59d95;font-weight:600}blockquote{border-left:3px solid #443e3a;padding-left:10px;color:#bdb4ab}img,svg,canvas{max-width:100%}button{font:inherit;font-size:13px;color:#f5f0ea;background:#2e2a27;border:1px solid #443e3a;border-radius:8px;padding:6px 12px;cursor:pointer}button:hover{background:#3a3531}
+    .picture{display:block;margin:0 auto;border-radius:8px}@media(min-width:700px){body{font-size:16px;padding:28px max(28px,calc((100% - 1000px)/2))}body.pic{padding:16px;height:100vh;display:grid;place-items:center}.picture{max-height:calc(100vh - 32px)}}`
+  // Tells the page how tall the card is. An error in a card shows up in the card. `board.send(text)`, or a click on
+  // anything with data-send, tells the agent; the page lets that through only for a real click in this card.
+  const SIZER = `addEventListener('error',e=>{const p=document.createElement('p');p.style.color='#f0806a';p.textContent=e.message;document.body.append(p)});
+    addEventListener('DOMContentLoaded',()=>{let again;const tell=()=>{const h=Math.ceil(document.body.getBoundingClientRect().height);parent.postMessage({height:h},'*');clearTimeout(again);if(!h)again=setTimeout(tell,300)};new ResizeObserver(tell).observe(document.body);tell()});
+    window.board={send:t=>parent.postMessage({send:String(t)},'*')};
+    addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('[data-send]');if(b)board.send(b.dataset.send||b.textContent)});
+    addEventListener('keydown',e=>{if(e.key==='Escape')parent.postMessage({escape:1},'*')})`
+
+  const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))
+  const inline = s => {
+    const code = []
+    s = esc(s).replace(/`([^`]+)`/g, (_, c) => `\u0001${code.push(c) - 1}\u0001`)
+    s = s.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/(^|[^*\w])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
+      .replace(/~~(.+?)~~/g, '<s>$1</s>').replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<a title="$2">$1</a>')
+    return s.replace(/\u0001(\d+)\u0001/g, (_, i) => `<code>${code[i]}</code>`)
+  }
+  const markdown = text => {
+    const lines = text.replace(/\r/g, '').split('\n'), out = []
+    const item = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/, cells = l => l.trim().replace(/^\||\|$/g, '').split('|').map(c => inline(c.trim()))
+    for (let i = 0; i < lines.length;) {
+      const l = lines[i]; let m
+      if (!l.trim()) { i++; continue }
+      if (/^\s*```/.test(l)) { const b = []; i++; while (i < lines.length && !/^\s*```/.test(lines[i])) b.push(lines[i++]); i++; out.push(`<pre><code>${esc(b.join('\n'))}</code></pre>`); continue }
+      if ((m = l.match(/^(#{1,6})\s+(.*)$/))) { const n = Math.min(m[1].length, 3); out.push(`<h${n}>${inline(m[2])}</h${n}>`); i++; continue }
+      if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out.push('<hr>'); i++; continue }
+      if (/^\s*>/.test(l)) { const b = []; while (i < lines.length && /^\s*>/.test(lines[i])) b.push(inline(lines[i++].replace(/^\s*>\s?/, ''))); out.push(`<blockquote>${b.join('<br>')}</blockquote>`); continue }
+      if (l.includes('|') && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(lines[i + 1] || '')) {
+        const head = cells(l), rows = []; i += 2
+        while (i < lines.length && lines[i].includes('|')) rows.push(cells(lines[i++]))
+        out.push(`<table><tr>${head.map(c => `<th>${c}</th>`).join('')}</tr>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</table>`); continue
+      }
+      if (item.test(l)) {
+        const stack = []; let html = ''
+        while (i < lines.length && (m = lines[i].match(item))) {
+          const depth = m[1].length, tag = /\d/.test(m[2]) ? 'ol' : 'ul'
+          while (stack.length && depth < stack[stack.length - 1].depth) html += `</li></${stack.pop().tag}>`
+          if (!stack.length || depth > stack[stack.length - 1].depth) { stack.push({depth, tag}); html += `<${tag}><li>` } else html += '</li><li>'
+          html += inline(m[3]).replace(/^\[( |x|X)\]\s/, (_, x) => x === ' ' ? '☐ ' : '☑ '); i++
+        }
+        while (stack.length) html += `</li></${stack.pop().tag}>`
+        out.push(html); continue
+      }
+      const p = []; while (i < lines.length && lines[i].trim() && !/^\s*(```|#{1,6}\s|>)/.test(lines[i]) && !item.test(lines[i])) p.push(inline(lines[i++]))
+      if (!p.length) p.push(inline(lines[i++]))
+      out.push(`<p>${p.join('<br>')}</p>`)
+    }
+    return out.join('')
+  }
+  const frame = c => {
+    const body = c.kind === 'markdown' ? markdown(c.content)
+      : c.kind === 'javascript' ? `<div id="root"></div><script>const root=document.getElementById('root');\n{\n${c.content.replace(/<\/(script)/gi, '<\\/$1')}\n}\n<\/script>`
+      : c.kind === 'image' ? (/^data:image\/(png|jpeg|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(c.content) ? `<img class="picture" alt="${esc(c.title)}" src="${c.content}"><script>document.body.className='pic'<\/script>` : '<p>Getting the picture…</p>')
+      : c.content
+    return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${POLICY}"><style>${STYLE}</style><script>${SIZER}<\/script><body>${body}`
+  }
+
+  const shown = new Map(), box = document.getElementById('cards')
+  const WIDE = '<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" style="vertical-align:-1px"><path d="M8 1h4v4M12 1 7.8 5.2M5 12H1V8M1 12l4.2-4.2"/></svg>'
+  const NARROW = '<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" style="vertical-align:-1px"><path d="M12 5H8V1M8 5l4-4M1 8h4v4M5 8l-4 4"/></svg>'
+  let wide = null, last = 0, pages = [], page = '', going = '', known = false
+  const news = new Set(), $ = id => document.getElementById(id)
+  const heights = new ResizeObserver(all => { for (const { target: t } of all) if (!t.classList.contains('wide')) t.style.setProperty('--rows', Math.ceil((t.offsetHeight + 14) / 4)) })
+  function widen(id) {
+    if (wide === id) return
+    wide = id
+    for (const [k, s] of shown) { const on = k === id, t = on ? 'Back to the board' : 'Fill the window'; s.el.classList.toggle('wide', on); s.w.innerHTML = on ? NARROW : WIDE; s.w.title = t; s.w.setAttribute('aria-label', t) }
+    board.onwide(id !== null)
+  }
+  // ---- pages ----
+  function look(name) {
+    if (!pages.includes(name)) return
+    if (page !== name) { page = name; board.onpage(name); tools(); scrollTo(0, 0) }
+    news.delete(name); paint()
+  }
+  function paint() {
+    if (wide !== null && shown.get(wide)?.card.page !== page) widen(null)
+    let some = 0
+    for (const s of shown.values()) { s.el.hidden = s.card.page !== page; if (!s.el.hidden) some++ }
+    $('empty').hidden = some > 0
+    $('tabs').replaceChildren(...pages.map(name => {
+      const b = document.createElement('button'), on = name === page
+      b.textContent = b.title = name; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', on)
+      if (on) b.title = 'Rename, clear or delete this page'
+      if (news.has(name)) { b.className = 'news'; b.setAttribute('aria-label', name + ', something new') }
+      b.onclick = () => page === name ? tools($('tools').hidden ? 'menu' : '') : look(name)
+      return b
+    }))
+    $('tabs').querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }
+  const change = (what, more) => board.onpages({ what, page, to: '', id: '', ...more })
+  // The row under the tabs: what you can do with this page, or a box for a name.
+  function tools(kind) {
+    const row = $('tools'), here = [...shown.values()].filter(s => s.card.page === page).length, cards = here === 1 ? 'card' : 'cards'
+    const button = (text, run, sure) => {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = text
+      b.onclick = () => { if (sure && !b.className) { b.className = 'sure'; b.textContent = sure } else run() }
+      return b
+    }
+    row.hidden = !kind; row.replaceChildren()
+    if (kind === 'menu') {
+      row.append(button('Rename', () => tools('rename')))
+      if (here) row.append(button('Clear', () => { tools(); change('clear') }, `Remove ${here} ${cards}?`))
+      if (pages.length > 1) row.append(button('Delete page', () => { tools(); change('remove') }, here ? `Delete it with ${here} ${cards}?` : ''))
+    } else if (kind) {
+      const box = document.createElement('input'), go = document.createElement('button'), old = page
+      box.maxLength = 30; box.value = kind === 'rename' ? page : ''; box.placeholder = 'Name of the page'; box.setAttribute('aria-label', box.placeholder); go.textContent = kind === 'rename' ? 'Rename' : 'Add'
+      row.append(box, go, button('Cancel', () => tools())); box.focus(); box.select()
+      row.onsubmit = e => {
+        e.preventDefault(); const name = box.value.trim().replace(/\s+/g, ' '); if (!name) return
+        tools(); if (kind === 'rename' && name === old) return
+        const there = pages.find(p => p.toLowerCase() === name.toLowerCase()); if (kind === 'add' && there) return look(there)
+        going = name; setTimeout(() => { if (going === name) going = '' }, 5000); change(kind, kind === 'add' ? { page: name } : { page: old, to: name })
+      }
+    }
+  }
+  const post = m => window.webkit?.messageHandlers?.board?.postMessage(m)
+  const board = window.board = {
+    onwide: on => post({wide: on}),
+    onsend: (id, title, text) => post({send: `I clicked on the card "${title}": ${text}`}),
+    onremove: id => post(id),
+    onhide: () => post(null),
+    onpages: change => post({pages: change}),
+    onpage: () => {},
+    show: name => { going = name; look(name) },
+    lead: on => { document.getElementById('hide').hidden = on },
+    narrow: () => widen(null),
+    set({cards, pages: names}) {
+      const before = pages, was = pages.indexOf(page)
+      pages = names?.length ? names : ['Board']; if (!names) known = false
+      cards = cards.map(c => ({ ...c, page: pages.includes(c.page) ? c.page : pages[0] }))
+      // Your page may have a new name, or be gone.
+      const next = pages.includes(going) ? going : pages.includes(page) ? page : pages[before.length === pages.length ? was : Math.max(0, was - 1)] || pages[0]
+      if (next === going) going = ''
+      if (next !== page) { page = next; board.onpage(page); tools() }
+      const want = new Set(cards.map(c => c.id))
+      for (const [id, s] of shown) if (!want.has(id)) { if (wide === id) widen(null); s.el.remove(); shown.delete(id) }
+      cards.forEach((c, i) => {
+        let s = shown.get(c.id); const now = JSON.stringify([c.kind, c.content])
+        if (!s) {
+          const el = document.createElement('section'); el.className = 'card'
+          const h = document.createElement('h2'), name = document.createElement('span'), w = document.createElement('button'), x = document.createElement('button'), m = document.createElement('select'), f = document.createElement('iframe')
+          w.innerHTML = WIDE; w.className = 'widen'; w.title = 'Fill the window'; w.setAttribute('aria-label', w.title); w.onclick = () => widen(wide === c.id ? null : c.id)
+          x.textContent = '×'; x.onclick = () => board.onremove(c.id)
+          m.onchange = () => { const to = m.value; m.selectedIndex = 0; change('move', { page: '', to, id: c.id }) }
+          f.setAttribute('sandbox', 'allow-scripts')
+          h.append(name, m, w, x); el.append(h, f); s = {el, name, w, x, f, h, m}; shown.set(c.id, s); heights.observe(el)
+        }
+        if (known && c.page !== page && s.now !== now && !(c.kind === 'image' && s.card?.content === '')) news.add(c.page)
+        const places = JSON.stringify([pages, c.page])
+        if (s.places !== places) {
+          s.places = places; s.m.hidden = pages.length < 2; s.m.title = 'Move to another page'
+          s.m.replaceChildren(...['Move', ...pages.filter(p => p !== c.page)].map((p, i) => { const o = new Option(p, p); if (!i) o.disabled = o.hidden = o.selected = true; return o }))
+        }
+        s.card = c; s.m.setAttribute('aria-label', `Move ${c.title}`); s.name.textContent = c.title; s.x.setAttribute('aria-label', `Remove ${c.title}`); s.f.title = c.title
+        if (box.children[i] !== s.el) box.insertBefore(s.el, box.children[i] || null)
+        if (s.now !== now) { s.now = now; s.f.srcdoc = frame(c) }     // cards that did not change keep running
+      })
+      for (const n of news) if (!pages.includes(n)) news.delete(n)
+      news.delete(page); known = !!names; paint()
+    },
+  }
+  document.getElementById('hide').onclick = () => board.onhide()
+  $('add').onclick = () => tools('add')
+  addEventListener('message', e => {
+    for (const s of shown.values()) {
+      if (s.f.contentWindow !== e.source) continue
+      if (e.data?.height === 0) wake(s)
+      if (e.data?.height > 0) s.f.style.height = Math.min(e.data.height, 2000) + 'px'
+      if (e.data?.escape) widen(null)
+      if (typeof e.data?.send === 'string') sent(s, e.data.send)
+    }
+  })
+  addEventListener('keydown', e => { if (e.key === 'Escape') { widen(null); tools() } })
+  // Chrome sometimes takes a new card for one that is out of sight and never lays it out, so it says it has no
+  // height. Hiding it for a moment makes Chrome look again. What the card is running carries on.
+  function wake(s) {
+    const r = s.el.getBoundingClientRect()
+    if (!r.width || r.bottom < 0 || r.top > innerHeight || s.f.style.display) return
+    s.f.style.display = 'none'; requestAnimationFrame(() => requestAnimationFrame(() => { s.f.style.display = '' }))
+  }
+  // A card may ask to send at any moment. It only counts just after you clicked, and in that card: a click on the
+  // board itself takes the focus away from whichever card had it.
+  addEventListener('pointerdown', () => document.activeElement?.blur(), true)
+  // In the Mac app the card can be quicker to say it than the window is to get the focus, so wait a little for that.
+  function sent(s, text, until = Date.now() + 500, again) {
+    text = text.replace(/\s+/g, ' ').trim().slice(0, 500)
+    if (!text || (s.waits && !again)) return
+    s.waits = false
+    const yours = navigator.userActivation?.isActive && document.hasFocus() && document.activeElement === s.f
+    if (!yours && Date.now() < until) { s.waits = true; setTimeout(() => sent(s, text, until, true), 40); return }
+    if (!yours || Date.now() - last < 700) return
+    last = Date.now()
+    board.onsend(s.card.id, s.card.title.replace(/\s+/g, ' ').replace(/"/g, "'"), text)
+    s.h.querySelector('.told')?.remove()
+    const told = document.createElement('span'); told.className = 'told'; told.textContent = 'Sent'; s.w.before(told); setTimeout(() => told.remove(), 1800)
+  }
+})()
+</script></body></html>

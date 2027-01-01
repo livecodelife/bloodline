@@ -1,0 +1,420 @@
+/// A self-test of the whole call without anyone clicking: presses the window's own buttons, with the
+/// real agent and voice, played silently and with the microphone ignored, and saves what the
+/// window shows. `bin/probe` runs it, as
+/// `bloodline --probe CALL_DIR`.
+namespace call
+
+struct Rig { w: ui.Scene<Msg>, sh: ui.Window, dir: str, t0: u64, seen: Shown = Shown {} }
+struct Seat { c: Call, inbox: Vec<Msg> = Vec.new(), asked: ui.Cmds<Msg> = ui.Cmds.new<Msg>() }
+
+priv fn button(path: [str]) -> ui.Id {
+    let id = root_id()
+    for p in path { id = id.child(p) }
+    id
+}
+
+priv fn seat_draw(s: Seat, mut v: ui.View<Msg>) { draw(s.c, mut v) }
+priv fn seat_on(mut s: Seat, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    s.inbox.push(move msg)
+    while s.asked.pop() is .Some(e) { cmds.push(move e) }
+    move cmds
+}
+
+/// Give the app every message the window has sent, and the window what the app asks for in return.
+/// The window only takes requests in reply to a message, so an edit that changes nothing carries them.
+priv fn answer(mut r: Rig, mut s: Seat) needs { Mac, std.sys.Fs } {
+    while !s.inbox.is_empty() {
+        let batch = std.mem.replace(mut s.inbox, Vec.new())
+        for m in batch {
+            let cmds = on(mut s.c, m.clone(), ui.Cmds.new<Msg>())
+            while cmds.pop() is .Some(e) { s.asked.push(move e) }
+        }
+        if !s.asked.is_empty() { ui.dispatch_with(mut r.w, mut s, .Edit(s.c.typed.clone()), seat_draw, seat_on) }
+    }
+}
+
+priv fn press(mut r: Rig, mut s: Seat, id: ui.Id) needs { Mac, std.sys.Fs } {
+    r.w.input_with(mut s, .Activate { id: id }, seat_draw, seat_on)
+    answer(mut r, mut s)
+}
+
+priv fn was_said(c: Call, text: str) -> bool {
+    for l in c.lines { if l.who == .You && l.text == text { return true } }
+    false
+}
+
+/// A real click, at a place in the window.
+priv fn click(mut r: Rig, mut s: Seat, x: f32, y: f32) needs { Mac, std.sys.Fs } {
+    r.w.input_with(mut s, .Move { x: x, y: y }, seat_draw, seat_on)
+    r.w.input_with(mut s, .Down { x: x, y: y }, seat_draw, seat_on)
+    r.w.input_with(mut s, .Up { x: x, y: y }, seat_draw, seat_on)
+    answer(mut r, mut s)
+}
+
+/// Run the window for up to `ms`, until `done`.
+priv fn run_until(mut r: Rig, mut s: Seat, ms: u64, done: (Call) -> bool) -> bool needs { Mac, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    let start = std.sys.Clock.now()
+    let over = false
+    while !over && std.sys.Clock.now() - start < ms * 1_000_000 {
+        r.w.input_with(mut s, .Tick { now_ns: std.sys.Clock.now() }, seat_draw, seat_on)
+        answer(mut r, mut s)
+        r.w.invalidate()
+        let kind = r.w.step_host_with(s, mut r.sh, seat_draw)
+        if !(kind is ui.engine.FrameKind.Idle) { let _ = r.sh.present_offscreen(mut r.w, kind, r.w.wants_frame()) }
+        show_lines(r.w, s.c, mut r.seen)
+        over = done(s.c)
+        if !over { std.sys.Clock.sleep(std.time.millis(20)) }
+    }
+    over
+}
+
+priv fn picture(mut r: Rig, name: str) needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost } fails { std.sys.IoError } {
+    let px = r.sh.pixel_size()
+    let raw = std.buf.filled<u8>(px.w.to_u64() * px.h.to_u64() * 4, 0u8)
+    {
+        let into: [u8] = std.buf.slice_mut<u8>(mut raw, 0u64, raw.len())
+        let _ = r.sh.read_pixels(mut into)
+    }
+    std.sys.Fs.write_atomic(std.path.join(r.dir, "${name}.bgra"), raw.view_of())?
+    std.sys.Stdio.write_out("picture ${name} ${px.w}x${px.h}\n") ?? ()
+}
+
+priv fn report(r: Rig, what: str, ok: bool, c: Call) -> bool needs { std.sys.Stdio, std.sys.Clock } {
+    let ms = (std.sys.Clock.now() - r.t0) / 1_000_000
+    let mark = if ok { "ok  " } else { "FAIL" }
+    std.sys.Stdio.write_out("${mark} ${what} (${ms} ms, shows \"${status(c)}\")\n") ?? ()
+    if !ok {
+        std.sys.Stdio.write_out("     said ${c.next_say} played ${c.next_play} heard ${c.next_heard} text ${c.next_text} hush ${c.hush} floor ${c.ear.floor} level ${c.ear.level}\n") ?? ()
+        for l in c.lines { std.sys.Stdio.write_out("     | ${l.text}\n") ?? () }
+    }
+    ok
+}
+
+/// Pretend Hex just wrote down `text`, said while the current question was on screen.
+priv fn hear_word(mut c: Call, text: str, clear: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let ask = if c.asks.len() > 0 { c.asks[0].request_id.clone() } else { "" }
+    std.sys.Fs.write_atomic(at(c, "heard-${c.next_heard}.txt"), std.bytes.of_str(text))?
+    c.said.push(Said { ask: ask, clear: clear })
+    c.next_heard += 1
+}
+
+priv fn append_log(c: Call, lines: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(at(c, "agent.jsonl"), .Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(lines))?
+}
+
+fn probe(dir: str, auto: bool) -> u8 needs { Mac, std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.WindowHost } fails { std.sys.IoError } {
+    let sh = ui.Window.open(960.0, 620.0, "Bloodline self-test", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2 }
+    let r = Rig { w: ui.Scene.open<Msg>(256, 960.0, 620.0), sh: move sh, dir: dir.clone(), t0: std.sys.Clock.now() }
+    // Silent and deaf: whoever is in the room should not hear this, or be heard by it.
+    Mac.volume(0.0)
+    let s = Seat { c: Call { dir: dir.clone(), deaf: true, place: "/work/self-test" } }
+    let _ = run_until(mut r, mut s, 300, { _ => false })
+    picture(mut r, "1-ready")?
+    s.c.recent.push(Recent { session: "a", place: "/work/site", label: "~/work/site", title: "Can you check why the front page loads slowly?", when: "Today, 7:07 PM" })
+    s.c.recent.push(Recent { session: "b", place: "/work", label: "~/work", title: "What's in my workspace?", when: "Yesterday, 6:51 PM" })
+    let _ = run_until(mut r, mut s, 300, { _ => false })
+    picture(mut r, "0-recent")?
+    press(mut r, mut s, button(["right", "calls"]).index(1).child("drop"))
+    let _ = run_until(mut r, mut s, 300, { _ => false })
+    picture(mut r, "0-delete")?
+    let asked = s.c.dropping == .Some(1) && s.c.dropped is .None && s.c.picked is .None
+    press(mut r, mut s, button(["right", "calls"]).index(1).child("no"))
+    let kept = s.c.dropping is .None
+    press(mut r, mut s, button(["right", "calls"]).index(1).child("drop"))
+    press(mut r, mut s, button(["right", "calls"]).index(1).child("yes"))
+    if !report(r, "deleting a recent call asks first", asked && kept && s.c.dropped == .Some(1) && s.c.picked is .None, s.c) { r.sh.close(); return 1 }
+    s.c.dropped = .None
+    press(mut r, mut s, button(["right", "calls"]).index(1).child("call"))
+    if !report(r, "clicking a recent call picks it", s.c.picked == .Some(1), s.c) { r.sh.close(); return 1 }
+    s.c.picked = .None
+    s.c.recent.clear()
+    press(mut r, mut s, button(["left", "controls", "join"]))
+    if !report(r, "join opens the microphone", s.c.joined, s.c) { Mac.stop(); r.sh.close(); return 1 }
+    let _ = run_until(mut r, mut s, 1000, { _ => false })
+
+    if !report(r, "it says it is on the line", run_until(mut r, mut s, 10_000, { c => speaking(c) }), s.c) { Mac.stop(); r.sh.close(); return 1 }
+    let _ = run_until(mut r, mut s, 8000, { c => !speaking(c) && c.next_play == c.next_say })
+    // The same path a headset button takes: the Mac says muted, and the window follows.
+    Mac.mute(1)
+    let _ = run_until(mut r, mut s, 300, { _ => false })
+    if !report(r, "muting outside the window mutes it", s.c.muted && status(s.c) == "You're muted", s.c) { Mac.stop(); r.sh.close(); return 1 }
+    press(mut r, mut s, button(["left", "controls", "mute"]))
+    let _ = run_until(mut r, mut s, 300, { _ => false })
+    if !report(r, "the button unmutes both", !s.c.muted && Mac.muted() == 0, s.c) { Mac.stop(); r.sh.close(); return 1 }
+    s.c.typed = "Without any tools, say one short sentence about the sea, then a second one about hills."
+    press(mut r, mut s, button(["right", "type", "send"]))
+    hear_word(mut s.c, "Then say the word pineapple.", true)?
+    let _ = run_until(mut r, mut s, 300, { _ => false })
+    if !report(r, "speech while it works waits in the box", s.c.busy && s.c.queued && s.c.typed == "Then say the word pineapple.", s.c) { Mac.stop(); r.sh.close(); return 1 }
+    picture(mut r, "7-queued")?
+    if !report(r, "and is sent when it finishes", run_until(mut r, mut s, 15_000, { c => !c.queued && c.typed.is_empty() && c.busy }), s.c) { Mac.stop(); r.sh.close(); return 1 }
+    if !report(r, "the reply is spoken", run_until(mut r, mut s, 15_000, { c => speaking(c) }), s.c) { Mac.stop(); r.sh.close(); return 1 }
+    let _ = run_until(mut r, mut s, 700, { _ => false })
+    picture(mut r, "2-speaking")?
+    if !report(r, "the drop moves with the voice", run_until(mut r, mut s, 3000, { c => speaking(c) && c.wave[0] < 0.6 }) && run_until(mut r, mut s, 3000, { c => speaking(c) && c.wave[0] > 0.8 }), s.c) { Mac.stop(); r.sh.close(); return 1 }
+    picture(mut r, "9-loud")?
+    if !report(r, "the reply finishes", run_until(mut r, mut s, 15_000, { c => !speaking(c) && !c.busy && c.next_play == c.next_say }), s.c) { Mac.stop(); r.sh.close(); return 1 }
+    // A pause in the middle of a thought: the two pieces arrive as one message.
+    s.c.rest = 0
+    hear_word(mut s.c, "Without tools, answer with one word, and make it", true)?
+    let early = run_until(mut r, mut s, 2500, { c => c.busy })
+    s.c.rest = 0
+    hear_word(mut s.c, "banana.", true)?
+    let sent = run_until(mut r, mut s, 6000, { c => was_said(c, "Without tools, answer with one word, and make it banana.") })
+    if !report(r, "a pause does not cut a thought in two", !early && sent, s.c) { Mac.stop(); r.sh.close(); return 1 }
+    let _ = run_until(mut r, mut s, 15_000, { c => !speaking(c) && !c.busy && c.next_play == c.next_say })
+    hear_word(mut s.c, "Mute.", true)?
+    let _ = run_until(mut r, mut s, 1500, { _ => false })
+    if !report(r, "saying mute mutes, and is not sent", s.c.muted && !s.c.busy && !s.c.queued, s.c) { Mac.stop(); r.sh.close(); return 1 }
+    // Button to talk: a press opens the microphone for one turn, and it closes by itself.
+    press(mut r, mut s, button(["left", "walkie"]))
+    let _ = run_until(mut r, mut s, 600, { _ => false })
+    let shut = s.c.walkie && s.c.muted
+    picture(mut r, "8-walkie")?
+    Mac.mute(0)
+    let open = run_until(mut r, mut s, 4000, { c => !c.muted && c.ready })
+    if !report(r, "a press opens the microphone", shut && open, s.c) { Mac.stop(); r.sh.close(); return 1 }
+    s.c.spoke = true
+    s.c.rest = 0
+    hear_word(mut s.c, "Without tools, just say cherry.", true)?
+    let _ = run_until(mut r, mut s, 6000, { c => was_said(c, "Without tools, just say cherry.") && c.muted })
+    if !report(r, "it sends the turn and closes again", was_said(s.c, "Without tools, just say cherry.") && Mac.muted() != 0, s.c) { Mac.stop(); r.sh.close(); return 1 }
+    let _ = run_until(mut r, mut s, 15_000, { c => !speaking(c) && !c.busy && c.next_play == c.next_say })
+    press(mut r, mut s, button(["left", "walkie"]))
+    let _ = run_until(mut r, mut s, 800, { _ => false })
+    if !report(r, "turning it off leaves the microphone open", !s.c.walkie && !s.c.muted, s.c) { Mac.stop(); r.sh.close(); return 1 }
+    // Quiet: a reply in progress stops being spoken, and the next is only shown.
+    press(mut r, mut s, button(["left", "aloud"]))
+    let before = s.c.next_say
+    s.c.typed = "Without tools, just say plum."
+    press(mut r, mut s, button(["right", "type", "send"]))
+    let _ = run_until(mut r, mut s, 15_000, { c => was_said(c, "Without tools, just say plum.") && !c.busy })
+    picture(mut r, "9-quiet")?
+    let shown = false
+    for l in s.c.lines { if l.who == .Agent && l.text.lower().contains("plum") { shown = true } }
+    if !report(r, "with spoken replies off, a reply is only shown", s.c.quiet && shown && s.c.next_say == before && !speaking(s.c), s.c) { Mac.stop(); r.sh.close(); return 1 }
+    press(mut r, mut s, button(["left", "aloud"]))
+    s.c.typed = "Use Bash to run exactly: touch probe.txt"
+    press(mut r, mut s, button(["right", "type", "send"]))
+    if auto {
+        let asked = run_until(mut r, mut s, 15_000, { c => c.asks.len() > 0 || !c.busy })
+        if !report(r, "auto mode just does it", asked && s.c.asks.len() == 0, s.c) { Mac.stop(); r.sh.close(); return 1 }
+        // Blocks cannot be produced on demand, so replay the lines Claude Code writes for one.
+        append_log(s.c, "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{\"command\":\"touch blocked.txt\",\"description\":\"Create a file\"}}]}}\n{\"type\":\"system\",\"subtype\":\"permission_denied\",\"tool_name\":\"Bash\",\"tool_use_id\":\"t1\"}\n{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"is_error\":true}]}}\n{\"type\":\"result\"}\n")?
+        let _ = run_until(mut r, mut s, 1500, { _ => false })
+        if !report(r, "a block stays on screen", s.c.asks.len() == 1, s.c) { Mac.stop(); r.sh.close(); return 1 }
+        picture(mut r, "5-blocked")?
+        press(mut r, mut s, button(["left", "ask", "answer", "allow"]))
+        let ok = report(r, "allowing it finishes", run_until(mut r, mut s, 15_000, { c => !c.busy && c.asks.len() == 0 }), s.c)
+        Mac.stop()
+        r.sh.close()
+        return if ok { 0 } else { 1 }
+    }
+    if !report(r, "it asks before acting", run_until(mut r, mut s, 15_000, { c => c.asks.len() > 0 }), s.c) { Mac.stop(); r.sh.close(); return 1 }
+    let _ = run_until(mut r, mut s, 700, { _ => false })
+    picture(mut r, "3-asking")?
+    hear_word(mut s.c, "Allow.", true)?
+    if !report(r, "saying allow lets it finish", run_until(mut r, mut s, 15_000, { c => !c.busy && c.asks.len() == 0 }), s.c) { Mac.stop(); r.sh.close(); return 1 }
+
+    s.c.typed = "Use Bash to run exactly this as one command, and don't retry if refused: touch risky.txt && echo hi"
+    press(mut r, mut s, button(["right", "type", "send"]))
+    if !report(r, "it asks before a riskier action", run_until(mut r, mut s, 15_000, { c => c.asks.len() > 0 }), s.c) { Mac.stop(); r.sh.close(); return 1 }
+    hear_word(mut s.c, "Allow.", true)?
+    let _ = run_until(mut r, mut s, 1500, { _ => false })
+    if !report(r, "saying allow is not enough for that", s.c.asks.len() == 1, s.c) { Mac.stop(); r.sh.close(); return 1 }
+    picture(mut r, "4-risky")?
+    hear_word(mut s.c, "Deny.", false)?
+    if !report(r, "saying deny refuses it", run_until(mut r, mut s, 15_000, { c => !c.busy && c.asks.len() == 0 }), s.c) { Mac.stop(); r.sh.close(); return 1 }
+    Mac.stop()
+    r.sh.close()
+    0
+}
+
+/// The transcript keeps up with a long reply as it is written, and stays put once you scroll back.
+/// Needs no agent, voice or microphone.
+fn probe_scroll(dir: str) -> u8 needs { Mac, std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.WindowHost } fails { std.sys.IoError } {
+    let sh = ui.Window.open(960.0, 620.0, "Bloodline self-test", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2 }
+    let r = Rig { w: ui.Scene.open<Msg>(256, 960.0, 620.0), sh: move sh, dir: dir.clone(), t0: std.sys.Clock.now() }
+    let s = Seat { c: Call { dir: dir.clone(), deaf: true, joined: true } }
+    std.sys.Fs.write_atomic(at(s.c, "agent.jsonl"), std.bytes.of_str(""))?
+    std.sys.Fs.write_atomic(at(s.c, "voice.in"), std.bytes.of_str(""))?
+    s.asked.send(.Tick)
+    ui.dispatch_with(mut r.w, mut s, .Edit(""), seat_draw, seat_on)
+    let good = true
+    for turn in 0..4u64 {
+        append_log(s.c, "{\"type\":\"user\",\"isReplay\":true,\"message\":{\"content\":\"Question ${turn}\"}}\n{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"content_block\":{\"type\":\"text\"}}}\n")?
+        for step in 0..40u64 {
+            append_log(s.c, "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Some more words of a long reply that goes on for quite a while, number ${step}. \"}}}\n")?
+            let _ = run_until(mut r, mut s, 50, { _ => false })
+        }
+        let late = Mac.log_behind()
+        let _ = run_until(mut r, mut s, 900, { _ => false })
+        std.sys.Stdio.write_out("turn ${turn}: ${late} behind while writing, ${Mac.log_behind()} after\n") ?? ()
+        if late > 60.0 || Mac.log_behind() > 2.0 { good = false }
+    }
+    picture(mut r, "6-long")?
+    // Scroll back, as if to read something earlier, while more is written.
+    Mac.log_scroll(400.0)
+    Mac.board_wait(0.6)
+    let _ = run_until(mut r, mut s, 300, { _ => false })
+    let was = Mac.log_behind()
+    append_log(s.c, "{\"type\":\"user\",\"isReplay\":true,\"message\":{\"content\":\"One more\"}}\n")?
+    let _ = run_until(mut r, mut s, 300, { _ => false })
+    std.sys.Stdio.write_out("scrolled back: ${was} from the end, then ${Mac.log_behind()}\n") ?? ()
+    good = good && was > 300.0 && Mac.log_behind() > was
+    good = report(r, "the transcript keeps up, and stays put when scrolled back", good, Call { dir: "" })
+    // Drag over a question and into its answer while the answer goes on, and copy that.
+    append_log(s.c, "{\"type\":\"user\",\"isReplay\":true,\"message\":{\"content\":\"Question 9\"}}\n{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"content_block\":{\"type\":\"text\"}}}\n{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Some more words, café.\"}}}\n")?
+    let _ = run_until(mut r, mut s, 300, { _ => false })
+    Mac.log_drag_copy()
+    Mac.board_wait(0.5)
+    append_log(s.c, "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\" And then some.\"}}}\n")?
+    let _ = run_until(mut r, mut s, 300, { _ => false })
+    Mac.log_picture(std.bytes.of_str(std.path.join(dir, "log.png")))
+    let held = Mac.log_focused() != 0
+    let room: [u8; 4096] = [0u8; 4096]
+    let n = Mac.log_copied(mut room)
+    let got = if n > 0 { std.text.from_utf8_lossy(room[0..n.to_u64()]) } else { "" }
+    std.sys.Stdio.write_out("copied: ${got.replace("\n", " / ")}\n") ?? ()
+    good = report(r, "dragging selects across messages, and Command C copies it", held && got == "Question 9\nAgent\nSome more words", Call { dir: "" }) && good
+    Mac.board_wait(0.3)
+    good = report(r, "typing goes back to the message box", Mac.log_focused() == 0, Call { dir: "" }) && good
+    r.sh.close()
+    if good { 0 } else { 1 }
+}
+
+priv const PICK: str = "(r => [r.x + 40, r.y + 24])([...document.querySelectorAll('.card')].find(c => c.textContent.startsWith('Pick one')).querySelector('iframe').getBoundingClientRect())"
+priv const WIDEN: str = "(r => [r.x + r.width / 2, r.y + r.height / 2])([...document.querySelectorAll('.card')].find(c => c.textContent.startsWith('Sneaky')).querySelector('.widen').getBoundingClientRect())"
+
+/// Shows the board that is already in `dir`, adds a card by itself, and saves a picture.
+fn probe_board(dir: str) -> u8 needs { Mac, std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.WindowHost } fails { std.sys.IoError } {
+    let sh = ui.Window.open(960.0, 620.0, "Bloodline self-test", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2 }
+    let r = Rig { w: ui.Scene.open<Msg>(256, 960.0, 620.0), sh: move sh, dir: dir.clone(), t0: std.sys.Clock.now() }
+    let s = Seat { c: Call { dir: dir.clone(), deaf: true, joined: true } }
+    std.sys.Fs.write_atomic(at(s.c, "agent.jsonl"), std.bytes.of_str(""))?
+    std.sys.Fs.write_atomic(at(s.c, "agent.in"), std.bytes.of_str(""))?
+    s.asked.send(.Tick)
+    ui.dispatch_with(mut r.w, mut s, .Edit(""), seat_draw, seat_on)
+    let ok = report(r, "the first card opens the board", run_until(mut r, mut s, 3000, { c => c.board && c.cards > 0 }), s.c)
+    let _ = run_until(mut r, mut s, 300, { _ => false })
+    Mac.board_wait(3.0)
+    Mac.board_picture(std.bytes.of_str(std.path.join(dir, "board.png")))
+    Mac.board_wait(1.0)
+    let sent = std.sys.Fs.read_text(at(s.c, "agent.in")) ?? ""
+    ok = report(r, "a card cannot speak for you without a click", !sent.contains("I clicked"), s.c) && ok
+    Mac.board_press(std.bytes.of_str(PICK))
+    Mac.board_wait(0.7)
+    let _ = run_until(mut r, mut s, 600, { _ => false })
+    sent = std.sys.Fs.read_text(at(s.c, "agent.in")) ?? ""
+    ok = report(r, "a click on a card reaches the agent", sent.contains("Pick one") && sent.contains("Plan B please") && !sent.contains("sneaky"), s.c) && ok
+    let narrow = Mac.board_width()
+    Mac.board_press(std.bytes.of_str(WIDEN))
+    Mac.board_wait(0.7)
+    Mac.board_picture(std.bytes.of_str(std.path.join(dir, "wide.png")))
+    Mac.board_wait(0.7)
+    ok = report(r, "a card fills the screen", Mac.board_width() > narrow * 2, s.c) && ok
+    Mac.board_press(std.bytes.of_str(WIDEN))
+    Mac.board_wait(0.7)
+    ok = report(r, "and goes back", Mac.board_width() == narrow, s.c) && ok
+    sent = std.sys.Fs.read_text(at(s.c, "agent.in")) ?? ""
+    ok = report(r, "a card cannot use a click that was not for it", !sent.contains("sneaky"), s.c) && ok
+    // Pages, asked for as the board's own buttons do.
+    Mac.board_press(std.bytes.of_str("board.onpages({what:'add',page:'Launch',to:'',id:''})"))
+    Mac.board_wait(0.4)
+    let _ = run_until(mut r, mut s, 1000, { _ => false })
+    Mac.board_press(std.bytes.of_str("board.onpages({what:'move',page:'',to:'Launch',id:'bars'})"))
+    Mac.board_wait(0.4)
+    let _ = run_until(mut r, mut s, 1000, { _ => false })
+    let moved = false
+    for k in read_board(dir).cards { if k.id == "bars" && k.page == "Launch" { moved = true } }
+    ok = report(r, "a page is added and a card moved to it", moved && read_board(dir).pages.len() == 2, s.c) && ok
+    Mac.board_press(std.bytes.of_str("(r => [r.x + r.width / 2, r.y + r.height / 2])(document.querySelectorAll('#tabs button')[1].getBoundingClientRect())"))
+    Mac.board_wait(1.0)
+    Mac.board_picture(std.bytes.of_str(std.path.join(dir, "launch.png")))
+    Mac.board_wait(0.7)
+    let only = std.sys.Fs.read_text(std.path.join(dir, "launch.png.txt")) ?? ""
+    std.sys.Stdio.write_out("     ${only}\n") ?? ()
+    let pieces: u64 = 0
+    for _ in only.split(",0]") { pieces += 1 }
+    ok = report(r, "its tab shows that card and no other", pieces == s.c.cards && s.c.cards > 2, s.c) && ok
+    let had = s.c.cards
+    let b = read_board(dir)
+    b.cards = without(b.cards.clone(), "plan")
+    write_board(dir, b)?
+    ok = report(r, "a removed card goes", run_until(mut r, mut s, 2000, { c => c.cards + 1 == had }), s.c) && ok
+    let _ = run_until(mut r, mut s, 300, { _ => false })
+    picture(mut r, "9-open")?
+    click(mut r, mut s, 28.0, TITLE_BAR + 16.0)
+    let _ = run_until(mut r, mut s, 300, { _ => false })
+    picture(mut r, "9-folded")?
+    ok = report(r, "the left side folds away", s.c.folded, s.c) && ok
+    Mac.board_press(std.bytes.of_str("(r => [r.x + r.width / 2, r.y + r.height / 2])(document.getElementById('hide').getBoundingClientRect())"))
+    Mac.board_wait(0.5)
+    let _ = run_until(mut r, mut s, 1500, { c => !c.board })
+    ok = report(r, "the board's own button hides it", !s.c.board, s.c) && ok
+    let _ = run_until(mut r, mut s, 300, { _ => false })
+    click(mut r, mut s, 932.0, TITLE_BAR + 16.0)
+    ok = report(r, "the toggle brings it back", s.c.board, s.c) && ok
+    r.sh.close()
+    if ok { 0 } else { 1 }
+}
+
+/// The strip that offers shared rooms, and the rooms' own window, against the server named in `dir`.
+fn probe_rooms(dir: str) -> u8 needs { Mac, std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.WindowHost } fails { std.sys.IoError } {
+    let sh = ui.Window.open(960.0, 620.0, "Bloodline self-test", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2 }
+    let r = Rig { w: ui.Scene.open<Msg>(256, 960.0, 620.0), sh: move sh, dir: dir.clone(), t0: std.sys.Clock.now() }
+    let setting = std.path.join(dir, "shared-rooms")
+    let s = Seat { c: Call { dir: dir.clone(), deaf: true, offer: true, shared_setting: setting.clone() } }
+    std.sys.Fs.write_atomic(at(s.c, "agent.jsonl"), std.bytes.of_str(""))?
+    ui.dispatch_with(mut r.w, mut s, .Edit(""), seat_draw, seat_on)
+    let _ = run_until(mut r, mut s, 400, { _ => false })
+    picture(mut r, "r1-strip")?
+    let strip = ui.key("window").child("offer")
+    press(mut r, mut s, strip.child("no"))
+    let _ = run_until(mut r, mut s, 300, { _ => false })
+    picture(mut r, "r2-off")?
+    let ok = report(r, "Not now puts the strip away, and is remembered", !s.c.offer && !s.c.shared && (std.sys.Fs.exists("${setting}-off") ?? false), s.c)
+    press(mut r, mut s, button(["left", "share"]))
+    let _ = run_until(mut r, mut s, 300, { _ => false })
+    picture(mut r, "r3-on")?
+    ok = report(r, "it can be turned on later", s.c.shared && (std.sys.Fs.exists(setting) ?? false) && !(std.sys.Fs.exists("${setting}-off") ?? false), s.c) && ok
+    Mac.rooms_choose(std.bytes.of_str(dir))
+    Mac.board_wait(2.5)
+    let steps: Vec<(str, str, str)> = [
+        ("the rooms open in the app", "return document.getElementById('door').hidden ? 'no' : 'yes'", "yes")
+        ("a room can be started", "const s=(i,v)=>document.getElementById(i).value=v;s('room-name','App room');s('your-name','Sam');s('passcode','open sesame');document.getElementById('enter-button').click();return 'yes'", "yes")
+        ("and opens", "return document.getElementById('title').textContent+' '+document.getElementById('room').hidden", "App room false")
+        ("the microphone is allowed without asking twice", "const s=await navigator.mediaDevices.getUserMedia({audio:true});const n=s.getAudioTracks().length;s.getTracks().forEach(t=>t.stop());return n", "1")
+        ("a call can be started", "window.pcs=[];const R=RTCPeerConnection;window.RTCPeerConnection=class extends R{constructor(...a){super(...a);pcs.push(this)}};const w=async(t,f)=>{for(let i=0;i<t*4;i++){if(await f())return true;await new Promise(r=>setTimeout(r,250))}return false},e=i=>document.getElementById(i);if(!await w(20,()=>!e('call').hidden))return 'no button';e('call').click();await new Promise(r=>setTimeout(r,300));e('ring-go').click();if(!await w(6,()=>!e('call-bar').hidden))return 'not in it: '+e('ring-bad').textContent;return 'yes'", "yes")
+        ("and someone in a browser is heard, if one joins", "const ok=async()=>{for(const c of pcs)if(c.connectionState==='connected'){let n=0;(await c.getStats()).forEach(s=>{if(s.type==='inbound-rtp')n+=s.packetsReceived||0});if(n>100)return true}return false};for(let i=0;i<100;i++){if(await ok()){const t=document.getElementById('call-who').textContent;document.getElementById('call-leave').click();return 'yes'}await new Promise(r=>setTimeout(r,250))}return 'nothing heard: '+pcs.map(c=>c.connectionState)", "yes")
+        ("pictures and videos can be saved", "const b=document.getElementById('board').contentWindow,c={id:'p',title:'A red dot · Me',file:'A red/dot',kind:'image',content:'data:image/gif;base64,R0lGODlhAQABAIAAAP8AAAAAACH5BAAAAAAALAAAAAABAAEAAAICRAEAOw=='};b.board.set({cards:[c,{id:'v',title:'Film',kind:'video',type:'video/webm',content:URL.createObjectURL(new Blob(['not really'],{type:'video/webm'}))}],pages:['Board']});const s=[...b.document.querySelectorAll('.save')].filter(x=>!x.hidden);for(const x of s){x.click();await new Promise(f=>setTimeout(f,900))}return s.length", "2")
+        ("an agent can be brought from this Mac", "document.getElementById('connect').click();await new Promise(f=>setTimeout(f,1200));document.getElementById('agent-here').click();for(let i=0;i<100;i++){await new Promise(f=>setTimeout(f,250));if(document.querySelector('#list .agent.here'))return 'yes'}return document.getElementById('agent-said').textContent", "yes")
+    ]
+    for i in 0..steps.len() {
+        let out = std.path.join(dir, "js-${i}")
+        Mac.rooms_run(std.bytes.of_str(steps[i].1), std.bytes.of_str(out))
+        let got = ""
+        for _ in 0..150 {
+            Mac.board_wait(0.2)
+            got = std.sys.Fs.read_text(out) ?? ""
+            if !got.is_empty() { break }
+        }
+        ok = report(r, steps[i].0, got == steps[i].2, s.c) && ok
+        if got != steps[i].2 { std.sys.Stdio.write_out("     got ${got}\n") ?? () }
+        Mac.board_wait(1.5)
+    }
+    ok = report(r, "under their names", (std.sys.Fs.read_text(std.path.join(dir, "Film.webm")) ?? "") == "not really" && (std.sys.Fs.exists(std.path.join(dir, "A red dot.gif")) ?? false), s.c) && ok
+    Mac.rooms_picture(std.bytes.of_str(std.path.join(dir, "room.png")))
+    Mac.board_wait(1.0)
+    press(mut r, mut s, button(["left", "shared", "off"]))
+    ok = report(r, "turning it off closes them", !s.c.shared && !(std.sys.Fs.exists(setting) ?? false), s.c) && ok
+    Mac.board_wait(0.5)
+    r.sh.close()
+    if ok { 0 } else { 1 }
+}

@@ -1,0 +1,1079 @@
+/// Bloodline: a window you talk to, with a Claude Code agent on the other end.
+///
+/// `bloodline [folder]` (bin/bloodline) opens it from a terminal or from inside a Claude Code session.
+/// `bin/backend` runs Claude Code, Hex and the Kokoro voice beside this window. They share a private
+/// folder for the call:
+///   agent.in    messages for Claude Code (stream-json); its replies append to agent.jsonl
+///   hear.in     "<id>": Hex turns heard-<id>.wav into heard-<id>.txt
+///   voice.in    "<id>\t<sentence>": the voice writes audio-<id>.wav
+///   skip        voice jobs up to this id are no longer wanted
+namespace call
+
+// The window draws under the Mac's title bar, where the close and full screen buttons are.
+const TITLE_BAR: f32 = 32.0
+priv const NO_SHOW: u64 = 250       // ticks, about ten seconds
+priv const EDIT_PAUSE: u64 = 50     // ticks, about two seconds
+
+priv extern service Mac {
+    fn start(input: u32, output: u32, cancel_echo: i32) -> i32 = "vc_audio_start"
+    fn start_speaker() -> i32 = "vc_audio_start_speaker"
+    fn stop() = "vc_audio_stop"
+    fn read(mut out: [f32]) -> u64 = "vc_audio_read"
+    fn play(pcm: [f32]) -> u64 = "vc_audio_play"
+    fn queued() -> u64 = "vc_audio_queued"
+    fn loudness() -> f32 = "vc_audio_loudness"
+    fn flush() = "vc_audio_flush"
+    fn volume(gain: f32) = "vc_audio_volume"
+    fn muted() -> i32 = "vc_audio_muted"
+    fn mute(on: i32) = "vc_audio_mute"
+    fn board_show(on: i32) = "vc_board_show"
+    fn board_set(json: [u8]) = "vc_board_set"
+    fn board_event(mut out: [u8]) -> i32 = "vc_board_event"
+    fn board_said(mut out: [u8]) -> i32 = "vc_board_said"
+    fn board_press(js: [u8]) = "vc_board_press"
+    fn board_width() -> i32 = "vc_board_width"
+    fn board_wait(seconds: f64) = "vc_board_wait"
+    fn board_picture(path: [u8]) = "vc_board_picture"
+    fn rooms_open(url: [u8], session: [u8], place: [u8]) = "vc_rooms_open"
+    fn rooms_trash(path: [u8]) -> i32 = "vc_rooms_trash"
+    fn rooms_close() = "vc_rooms_close"
+    fn rooms_choose(folder: [u8]) = "vc_rooms_choose"
+    fn rooms_run(js: [u8], out: [u8]) = "vc_rooms_run"
+    fn rooms_picture(path: [u8]) = "vc_rooms_picture"
+    fn log_place(x: f32, y: f32, w: f32, h: f32) = "vc_log_place"
+    fn log_line(i: u64, who: i32, text: [u8]) = "vc_log_line"
+    fn log_clear() = "vc_log_clear"
+    fn log_behind() -> f32 = "vc_log_behind"
+    fn log_scroll(dy: f32) = "vc_log_scroll"
+    fn log_drag_copy() = "vc_log_drag_copy"
+    fn log_copied(mut out: [u8]) -> i32 = "vc_log_copied"
+    fn log_focused() -> i32 = "vc_log_focused"
+    fn log_picture(path: [u8]) = "vc_log_picture"
+}
+
+@derive(Copy, Eq) enum Who { You, Agent, Action, Problem }
+struct Line { who: Who, text: str }
+struct Ask { request_id: str, tool_id: str, title: str, detail: str, by_voice: bool, blocked: bool }
+/// A recent tool call, kept so a block can show exactly what was blocked.
+struct Tried { id: str, tool: str, detail: str }
+/// What was being asked when you started talking, and whether the question had been read out in full.
+struct Said { ask: str, clear: bool }
+
+@derive(Eq) enum Msg { Join, Leave, Mute, Stop, Tick, Edit(str), Send, Answer(bool), Pick(u64), Browse, Walkie, Aloud, Board, Fold, Share(bool), Rooms, Drop(u64), Dropped(u64), Keep }
+
+struct Call {
+    dir: str
+    place: str = ""                 // the folder the agent works in
+    resumed: bool = false           // a copy of an earlier session, not a new agent
+    tried: Vec<Tried> = Vec.new()
+    joined: bool = false
+    muted: bool = false             // here, on the headset, or for the whole Mac
+    deaf: bool = false              // for tests: whatever the microphone hears is ignored
+    recent: Vec<Recent> = Vec.new() // earlier calls, newest first, offered until you join
+    picked: Option<u64> = .None     // the one you clicked
+    dropping: Option<u64> = .None   // the one you are asked about deleting
+    dropped: Option<u64> = .None    // the one you said yes to
+    browsing: bool = false          // the list is open during a call
+    relist: bool = false            // it was just asked for
+    ticking: bool = false
+    queued: bool = false            // what is typed goes out by itself when the agent finishes
+    walkie: bool = false            // button to talk: the microphone opens for one turn at a time
+    setting: str = ""               // the file that remembers that choice
+    quiet: bool = false             // replies are shown and not spoken
+    quiet_setting: str = ""         // the file that remembers that choice
+    open_for: u64 = 0               // ticks since the microphone opened for this turn
+    spoke: bool = false             // you have said something in it
+    ready: bool = false             // the microphone is really on, and the tone has played
+    shared: bool = false            // shared rooms are turned on
+    offer: bool = false             // you have not said yet whether you want them
+    shared_setting: str = ""        // the file that remembers that
+    folded: bool = false            // the panel on the left is put away
+    board: bool = false             // the board is out
+    cards: u64 = 0
+    board_seen: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+    ticks: u64 = 0
+    rest: u64 = 0                   // ticks since you last said something
+    still: u64 = 0                  // ticks since you last edited it
+    busy: bool = false
+    dead: bool = false
+    hush: bool = false              // what is left of an interrupted reply is shown, not spoken
+    ear: Ear = Ear {}
+    lines: Vec<Line> = Vec.new()
+    before: u64 = 0                 // how many of those are from before this call
+    asks: Vec<Ask> = Vec.new()
+    typed: str = ""
+    writing: bool = false           // the last line is a reply still being written
+    unsaid: str = ""
+    read_to: u64 = 0                // how much of agent.jsonl has been handled
+    next_heard: u64 = 1             // Hex jobs: next to send, next to collect
+    next_text: u64 = 1
+    said: Vec<Said> = Vec.new()     // one per Hex job
+    asked: str = ""                 // for the turn being heard now
+    clear: bool = false
+    next_say: u64 = 1               // voice jobs: next to send, next to play
+    next_play: u64 = 1
+    talking: bool = false           // speech is coming out of the speakers
+    wave: [f32; 4] = [1.0; 4]       // how far the bars of the drop are drawn out, from the middle one outwards
+}
+
+/// A choice that lasts from call to call is a file that is there or not.
+fn remember(path: str, on: bool) needs { std.sys.Fs } {
+    if path.is_empty() { return }
+    if on { std.sys.Fs.write_atomic(path, std.bytes.of_str("on")) ?? () } else { std.sys.Fs.remove(path) ?? () }
+}
+
+fn at(c: Call, name: str) -> str { std.path.join(c.dir, name) }
+
+fn show(mut c: Call, who: Who, move text: str) {
+    c.lines.push(Line { who: who, text: move text })
+    c.writing = false
+}
+
+fn post(mut c: Call, fifo: str, line: str) needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(at(c, fifo), .WriteOnly)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str(line))?
+    } catch { std.sys.IoError { .. } => show(mut c, .Problem, "Lost the connection to the agent. Leave and open Bloodline again.") }
+}
+
+fn say(mut c: Call, text: str) needs { std.sys.Fs } {
+    let spoken = sayable(text)
+    if c.quiet || c.hush || spoken.is_empty() { return }
+    let id = c.next_say
+    c.next_say += 1
+    post(mut c, "voice.in", "${id}\t${spoken}\n")
+}
+
+fn silence(mut c: Call) needs { Mac, std.sys.Fs } {
+    Mac.flush()
+    if c.next_play == c.next_say { return }
+    c.next_play = c.next_say
+    let last = c.next_say - 1
+    std.sys.Fs.write_atomic(at(c, "skip"), std.bytes.of_str("${last}")) ?? ()
+}
+
+fn speaking(c: Call) -> bool needs { Mac } { Mac.queued() > 0 }
+
+/// Queue finished sentences for the speakers, in order.
+fn play_ready(mut c: Call) needs { Mac, std.sys.Fs } {
+    while c.next_play < c.next_say {
+        let id = c.next_play
+        let path = at(c, "audio-${id}.wav")
+        if !(std.sys.Fs.exists(path) ?? false) { return }
+        try {
+            let clip = audio.decode_wav_mono(std.sys.Fs.read(path)?)?
+            let _ = Mac.play(clip.samples)
+        } catch {
+            std.sys.IoError { .. } => show(mut c, .Problem, "Could not play part of the reply.")
+            audio.Error { .. } => show(mut c, .Problem, "Could not play part of the reply.")
+        }
+        std.sys.Fs.remove(path) ?? ()
+        c.next_play += 1
+    }
+}
+
+fn hear(mut c: Call) needs { Mac, std.sys.Fs } {
+    let block: [f32; 480] = [0.0; 480]
+    let budget: u64 = 200
+    while budget > 0 && Mac.read(mut block) == BLOCK {
+        budget -= 1
+        if c.walkie && !c.muted && !c.ready {
+            // A headset takes a moment to switch its microphone on, and sends pure silence until then.
+            if rms(block) < 0.00001 && c.open_for < 60 { continue }
+            c.ready = true
+            c.open_for = 0
+            let _ = Mac.play(ready_tone())
+            continue
+        }
+        if c.muted || c.deaf { continue }
+        let talking = speaking(c)
+        match listen(mut c.ear, block, talking) {
+            .Started => {
+                let cut_in = talking || c.next_play < c.next_say
+                c.asked = if c.asks.len() > 0 { c.asks[0].request_id.clone() } else { "" }
+                c.clear = !cut_in
+                if cut_in { silence(mut c); c.hush = c.busy }
+            }
+            .Finished => heard(mut c)
+            _ => {}
+        }
+    }
+}
+
+/// Hand what the ear has collected to Hex.
+fn heard(mut c: Call) needs { std.sys.Fs } {
+    let id = c.next_heard
+    c.rest = 0
+    c.spoke = true
+    try {
+        let wav = audio.encode_wav_mono_i16(c.ear.said, RATE.to_u32())?
+        std.sys.Fs.write_atomic(at(c, "heard-${id}.wav"), wav)?
+        c.next_heard += 1
+        c.said.push(Said { ask: c.asked.clone(), clear: c.clear })
+        post(mut c, "hear.in", "${id}\n")
+    } catch {
+        std.sys.IoError { .. } => show(mut c, .Problem, "Could not save what you said.")
+        audio.Error { .. } => show(mut c, .Problem, "Could not save what you said.")
+    }
+}
+
+/// The microphone was just muted or unmuted, here or on the headset.
+fn turned(mut c: Call) needs { Mac, std.sys.Fs } {
+    deafen(mut c.ear)
+    c.open_for = 0
+    c.spoke = false
+    c.ready = false
+    if c.walkie && !c.muted && (speaking(c) || c.next_play < c.next_say) {
+        silence(mut c)
+        c.hush = c.busy
+    }
+    if c.muted { c.hush = false }
+}
+
+fn set_muted(mut c: Call, on: bool) needs { Mac, std.sys.Fs } {
+    // Done in the middle of a sentence still counts as saying it.
+    if c.walkie && on && c.ear.hearing { heard(mut c) }
+    c.muted = on
+    Mac.mute(if on { 1 } else { 0 })
+    turned(mut c)
+}
+
+/// Whether your turn is over in button-to-talk: you finished your thought, or never started one.
+fn turn_over(c: Call) -> bool {
+    if !c.walkie || c.muted || !c.ready || c.ear.hearing || c.next_text != c.next_heard { return false }
+    if !c.spoke { return c.open_for >= NO_SHOW }
+    c.rest >= (if c.typed.trim().is_empty() { 40 } else { patience(c.typed) })
+}
+
+fn decide(mut c: Call, allow: bool) needs { std.sys.Fs } {
+    if c.asks.len() == 0 { return }
+    let id = c.asks[0].request_id.clone()
+    let tool = c.asks[0].tool_id.clone()
+    c.hush = false
+    if c.asks[0].blocked {
+        // Auto mode has already said no and the agent has moved on, so allowing means asking for
+        // exactly that action in your name. Auto mode still checks it.
+        if allow {
+            c.busy = true
+            post(mut c, "agent.in", user_line("I reviewed what auto mode blocked and I approve it. Please do exactly this, once. ${c.asks[0].detail}"))
+        }
+    } else { post(mut c, "agent.in", approval_line(id, allow)) }
+    settle(mut c, tool)
+}
+
+/// A spoken "allow" or "deny" for the action being asked about. Denying is always safe. Allowing
+/// takes a harmless action, and a question you had heard to the end before you spoke.
+fn answered(mut c: Call, text: str, job: u64) -> bool needs { std.sys.Fs } {
+    if c.asks.len() == 0 { return false }
+    let yes = if verdict(text) is .Some(v) { v } else { return false }
+    let same = c.said[job].ask == c.asks[0].request_id
+    if same && !yes {
+        show(mut c, .You, text.clone())
+        decide(mut c, false)
+        return true
+    }
+    c.hush = false
+    if !same || !c.said[job].clear { say(mut c, "Sorry, say that again?") }
+    else if c.quiet || !c.asks[0].by_voice { say(mut c, "That one needs a click.") }
+    else { show(mut c, .You, text.clone()); decide(mut c, true) }
+    true
+}
+
+/// Send what Hex wrote down, in the order it was said.
+fn collect(mut c: Call) needs { Mac, std.sys.Fs } {
+    while c.next_text < c.next_heard {
+        let id = c.next_text
+        let path = at(c, "heard-${id}.txt")
+        if !(std.sys.Fs.exists(path) ?? false) { return }
+        let text = std.sys.Fs.read_text(path) catch {
+            std.sys.IoError { .. } => { show(mut c, .Problem, "Could not read what Hex wrote down."); "" }
+            std.Malformed { .. } => { show(mut c, .Problem, "Could not read what Hex wrote down."); "" }
+        }
+        std.sys.Fs.remove(path) ?? ()
+        c.next_text += 1
+        if text.trim().is_empty() { c.hush = false; if c.typed.is_empty() { c.spoke = false }; continue }
+        if answered(mut c, text.trim(), id - 1) { continue }
+        if asks_to_mute(text) {
+            c.hush = false
+            set_muted(mut c, true)
+            continue
+        }
+        queue_up(mut c, text.trim())
+    }
+}
+
+/// What you say waits in the typing box, where it can still be changed, until you have finished your
+/// thought and the agent is free.
+fn queue_up(mut c: Call, text: str) {
+    let before = c.typed.trim()
+    c.typed = if before.is_empty() { text.clone() } else { "${before} ${text}" }
+    c.queued = true
+    c.still = EDIT_PAUSE
+    c.hush = false
+}
+
+/// Whether what is waiting should go now: the agent is done, and you are not talking, pausing or editing.
+fn due(c: Call) -> bool {
+    c.queued && !c.busy && !c.dead && !c.ear.hearing && c.next_text == c.next_heard && c.rest >= patience(c.typed) && c.still >= EDIT_PAUSE
+}
+
+fn send_typed(mut c: Call) needs { std.sys.Fs } {
+    let text = c.typed.trim().clone()
+    c.typed = ""
+    c.queued = false
+    c.busy = true
+    post(mut c, "agent.in", user_line(text))
+}
+
+fn child(v: std.json.Value, key: str) -> std.json.Value { v.get(key) catch { NotFound { .. } => .Null } }
+fn word(v: std.json.Value, key: str) -> str { child(v, key).as_str() ?? "" }
+
+/// The most telling part of a tool's input, for one line of the transcript.
+fn gist(input: std.json.Value) -> str {
+    for key in ["description", "command", "url", "file_path", "pattern", "query"] {
+        let s = word(input, key)
+        if !s.is_empty() { return s }
+    }
+    ""
+}
+
+fn keep_asks(mut c: Call, wanted: (Ask) -> bool) {
+    let kept: Vec<Ask> = Vec.new()
+    for a in c.asks {
+        if wanted(a) {
+            kept.push(Ask {
+                request_id: a.request_id.clone(), tool_id: a.tool_id.clone(), title: a.title.clone()
+                detail: a.detail.clone(), by_voice: a.by_voice, blocked: a.blocked
+            })
+        }
+    }
+    c.asks = move kept
+}
+
+fn settle(mut c: Call, tool_id: str) { keep_asks(mut c, { a => a.tool_id != tool_id }) }
+
+fn streamed(mut c: Call, e: std.json.Value) needs { std.sys.Fs } {
+    match word(e, "type") {
+        "content_block_start" => if word(child(e, "content_block"), "type") == "text" {
+            show(mut c, .Agent, "")
+            c.writing = true
+            c.unsaid = ""
+        }
+        "content_block_delta" => {
+            let more = word(child(e, "delta"), "text")
+            if !c.writing || more.is_empty() { return }
+            let last = c.lines.len() - 1
+            let whole = "${c.lines[last].text}${more}"
+            c.lines[last].text = move whole
+            c.unsaid = "${c.unsaid}${more}"
+                    while true {
+                let n = sentence_end(c.unsaid)
+                if n == 0 { break }
+                let first = cut(c.unsaid, 0, n)
+                c.unsaid = cut(c.unsaid, n, c.unsaid.len())
+                say(mut c, first)
+            }
+        }
+        "content_block_stop" => if c.writing {
+            let rest = c.unsaid.clone()
+            c.unsaid = ""
+            c.writing = false
+            say(mut c, rest)
+        }
+        _ => {}
+    }
+}
+
+/// Auto mode stopped something. Show exactly what, and let the user decide.
+fn blocked(mut c: Call, o: std.json.Value) needs { std.sys.Fs } {
+    let id = word(o, "tool_use_id")
+    for t in c.tried {
+        if t.id == id {
+            c.asks.push(Ask {
+                request_id: "blocked ${id}", tool_id: "blocked ${id}"
+                title: "Auto mode blocked this. Allow it?", detail: t.detail.clone()
+                by_voice: false, blocked: true
+            })
+            c.hush = false
+            say(mut c, "Auto mode blocked something. It's on screen if you want to allow it.")
+            return
+        }
+    }
+    show(mut c, .Problem, "Auto mode blocked something: ${word(o, "tool_name")}")
+}
+
+/// A call that carries on from an earlier one shows what was said then, above what is said now.
+fn recall(mut c: Call) needs { std.sys.Fs } {
+    if !c.resumed || c.before > 0 { return }
+    if !(std.sys.Fs.exists(at(c, "earlier.jsonl")) ?? false) { return }
+    let text = std.sys.Fs.read_text(at(c, "earlier.jsonl")) ?? ""
+    std.sys.Fs.remove(at(c, "earlier.jsonl")) ?? ()
+    let old = earlier_lines(text)
+    if old.len() == 0 { return }
+    old.push(Line { who: .Action, text: "This call" })
+    c.before = old.len()
+    for l in c.lines { old.push(Line { who: l.who, text: l.text.clone() }) }
+    c.lines = move old
+}
+
+fn earlier_lines(text: str) -> Vec<Line> {
+    let out: Vec<Line> = Vec.new()
+    for row in text.split("\n") {
+        let o = std.json.Value.parse(row) catch { std.json.Bad { .. } => .Null }
+        if word(o, "text").is_empty() { continue }
+        out.push(Line { who: if word(o, "who") == "you" { .You } else { .Agent }, text: word(o, "text") })
+    }
+    move out
+}
+
+/// Pass on what agents changed on the board, what you removed from it, and what you clicked. The first card opens it.
+fn look_at_board(mut c: Call) needs { Mac, std.sys.Fs } {
+    let gone: [u8; 2048] = [0u8; 2048]
+    let n = Mac.board_event(mut gone)
+    while n >= 0 {
+        let id = std.text.from_utf8_lossy(gone[0..n.to_u64()])
+        let b = read_board(c.dir)
+        // A card to remove, or a change to the pages.
+        if id.starts_with("p") {
+            let x = std.json.Value.parse(id[1..id.len()]) catch { std.json.Bad { .. } => .Null }
+            let _ = change_pages(mut b, PageChange { what: word(x, "what"), page: word(x, "page"), to: word(x, "to"), id: word(x, "id") })
+        } else { b.cards = without(b.cards.clone(), id[1..id.len()]) }
+        write_board(c.dir, b) ?? ()
+        n = Mac.board_event(mut gone)
+    }
+    if n == -2 { c.board = false; Mac.board_show(0) }
+    let said: [u8; 8192] = [0u8; 8192]
+    let m = Mac.board_said(mut said)
+    while m >= 0 {
+        if c.joined && !c.dead {
+            silence(mut c)
+            c.busy = true
+            post(mut c, "agent.in", user_line(std.text.from_utf8_lossy(said[0..m.to_u64()])))
+        }
+        m = Mac.board_said(mut said)
+    }
+    let now = std.sys.Fs.stat(at(c, "board.json")) catch { std.sys.IoError { .. } => return }
+    if now.modified.ns == c.board_seen.ns { return }
+    c.board_seen = now.modified
+    let b = read_board(c.dir)
+    Mac.board_set(std.bytes.of_str(board_text(b)))
+    if c.cards == 0 && b.cards.len() > 0 && !c.board { c.board = true; Mac.board_show(1) }
+    c.cards = b.cards.len()
+}
+
+/// The agent has received a message.
+fn replayed(mut c: Call, text: str) {
+    c.hush = false
+    c.busy = true
+    if text.trim() != RECAP { show(mut c, .You, text.clone()) }
+}
+
+pub fn handle(mut c: Call, o: std.json.Value) needs { std.sys.Fs } {
+    let kind = word(o, "type")
+    if kind == "voice_call" {
+        c.dead = true
+        c.busy = false
+        show(mut c, .Problem, "The agent stopped. Leave and open Bloodline again.")
+        return
+    }
+    if kind == "bloodline" { show(mut c, .Problem, word(o, "text")); return }
+    if !word(o, "parent_tool_use_id").is_empty() { return }
+    match kind {
+        "stream_event" => streamed(mut c, child(o, "event"))
+        "control_request" => {
+            let r = child(o, "request")
+            if word(r, "subtype") != "can_use_tool" { return }
+            let name = word(r, "display_name")
+            if name.is_empty() { name = word(r, "tool_name") }
+            let input = child(r, "input")
+            let command = word(input, "command")
+            let about = word(r, "description")
+            let by_voice = low_risk(word(r, "tool_name"), command, word(input, "url"))
+            c.asks.push(Ask {
+                request_id: word(o, "request_id"), tool_id: word(r, "tool_use_id")
+                title: "Allow ${name}? ${about}"
+                detail: if command.is_empty() { input.encode() } else { command }
+                by_voice: by_voice, blocked: false
+            })
+            c.hush = false
+            say(mut c, if by_voice { "I need your approval. ${about}. Say allow, or deny." } else { "I need your approval. ${about}. Click allow, or say deny." })
+        }
+        "assistant" => {
+            let list = child(child(o, "message"), "content")
+            for i in 0..list.len() {
+                let b = list.at(i) catch { NotFound { .. } => .Null }
+                if word(b, "type") == "tool_use" {
+                    let input = child(b, "input")
+                    let command = word(input, "command")
+                    let name = word(b, "name")
+                    if c.tried.len() >= 64 { c.tried.clear() }
+                    c.tried.push(Tried { id: word(b, "id"), tool: name.clone(), detail: if command.is_empty() { "Use ${name} with ${input.encode()}" } else { "Run this command: ${command}" } })
+                    show(mut c, .Action, "${word(b, "name")}: ${gist(input)}")
+                }
+            }
+        }
+        "system" => if word(o, "subtype") == "permission_denied" { blocked(mut c, o) }
+        "user" => {
+            let content = child(child(o, "message"), "content")
+            let replay = child(o, "isReplay").as_bool() ?? false
+            if content.as_str() is .Some(said) {
+                if replay { replayed(mut c, said) }
+                return
+            }
+            for i in 0..content.len() {
+                let b = content.at(i) catch { NotFound { .. } => .Null }
+                match word(b, "type") {
+                    "tool_result" => settle(mut c, word(b, "tool_use_id"))
+                    "text" => if replay { replayed(mut c, word(b, "text")) }
+                    _ => {}
+                }
+            }
+        }
+        "result" => {
+            c.busy = false
+            // Questions end with the turn; what auto mode blocked stays until you decide.
+            keep_asks(mut c, { a => a.blocked })
+            let failed = child(o, "is_error").as_bool() ?? false
+            if failed && !word(o, "result").is_empty() { show(mut c, .Problem, word(o, "result")) }
+        }
+        _ => {}
+    }
+}
+
+/// Handle whatever the agent has written since last time.
+fn follow(mut c: Call) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(at(c, "agent.jsonl"), .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd)?
+    if size <= c.read_to { return }
+    let chunk = std.bytes.Bytes.new()
+    let want: u64 = 524_288
+    while true {
+        chunk.clear()
+        let _ = std.sys.Fs.read_at(fd, c.read_to, want, mut chunk)?
+        if whole_lines(chunk.view_of()) > 0 || c.read_to + want >= size { break }
+        want = want * 4
+    }
+    let n = whole_lines(chunk.view_of())
+    c.read_to += n
+    let from: u64 = 0
+    for i in 0..n {
+        if chunk.view_of()[i] != '\n' { continue }
+        if i > from {
+            let o = std.json.Value.parse_bytes(chunk.view_of()[from..i]) catch { std.json.Bad { .. } => .Null }
+            handle(mut c, o)
+        }
+        from = i + 1
+    }
+}
+
+priv const ROOMS: str = "https://bloodline.nyc.boxd.sh"
+
+/// The server the rooms are on: ours, or the address in a file beside the setting.
+fn rooms_server(setting: str) -> str needs { std.sys.Fs } {
+    let other = (std.sys.Fs.read_text("${setting}-server") ?? "").trim().clone()
+    if other.starts_with("https://") || other.starts_with("http://127.0.0.1:") { other } else { ROOMS }
+}
+
+/// Two agents should not hear the same words, so this call is muted while you go to a room.
+fn open_rooms(mut c: Call) needs { Mac, std.sys.Fs } {
+    if c.joined && !c.muted { set_muted(mut c, true) }
+    let log = head(at(c, "agent.jsonl")) ?? std.bytes.Bytes.new()
+    let session = if c.joined { session_of(log.view_of()) } else { "" }
+    Mac.rooms_open(std.bytes.of_str(rooms_server(c.shared_setting)), std.bytes.of_str(session), std.bytes.of_str(c.place))
+}
+
+fn on(mut c: Call, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { Mac, std.sys.Fs } {
+    match move msg {
+        .Join => if !c.joined {
+            if c.walkie { c.muted = true }
+            Mac.mute(if c.muted { 1 } else { 0 })
+            let status = Mac.start(0, 0, 1)
+            if status == 0 {
+                c.joined = true
+                let folder = std.path.join("/", c.place).split("/")
+                let name = folder[folder.len() - 1].replace("-", " ").replace("_", " ")
+                say(mut c, if c.resumed { "I'm on the line." } else { "I'm on the line, in ${name}." })
+                if c.resumed {
+                    c.busy = true
+                    post(mut c, "agent.in", user_line(RECAP))
+                }
+                if !c.ticking { c.ticking = true; cmds.send(.Tick) }
+            } else {
+                show(mut c, .Problem, "Could not open the microphone (${status}). Check Bloodline under Privacy & Security, Microphone, in System Settings.")
+            }
+        }
+        .Leave => { Mac.stop(); cmds.quit() }
+        .Mute => { let on = !c.muted; set_muted(mut c, on) }
+        .Fold => c.folded = !c.folded
+        // Calls stay on this Mac. Turning this on only adds rooms, which are kept on the server.
+        .Share(want) => {
+            c.offer = false
+            c.shared = want
+            remember("${c.shared_setting}-off", !want)
+            remember(c.shared_setting, want)
+            if want { open_rooms(mut c) } else { Mac.rooms_close() }
+        }
+        .Rooms => if c.shared { open_rooms(mut c) }
+        .Board => { c.board = !c.board; Mac.board_show(if c.board { 1 } else { 0 }) }
+        .Walkie => {
+            c.walkie = !c.walkie
+            remember(c.setting, c.walkie)
+            if c.joined { let on = c.walkie; set_muted(mut c, on) }
+        }
+        .Aloud => {
+            c.quiet = !c.quiet
+            if c.quiet { silence(mut c) }
+            remember(c.quiet_setting, c.quiet)
+        }
+        .Browse => if c.browsing { c.browsing = false } else { c.relist = true }
+        .Drop(i) => if i < c.recent.len() { c.dropping = .Some(i) }
+        .Keep => c.dropping = .None
+        .Dropped(i) => { c.dropping = .None; if i < c.recent.len() { c.dropped = .Some(i) } }
+        .Pick(i) => if i < c.recent.len() { c.picked = .Some(i) }
+        .Stop => {
+            silence(mut c)
+            c.hush = true
+            post(mut c, "agent.in", "{\"type\":\"control_request\",\"request_id\":\"stop\",\"request\":{\"subtype\":\"interrupt\"}}\n")
+        }
+        .Tick => {
+            // A headset button or the Mac may have muted or unmuted since the last look.
+            let muted = Mac.muted() != 0
+            if muted != c.muted { c.muted = muted; turned(mut c) }
+            hear(mut c)
+            collect(mut c)
+            follow(mut c) ?? ()
+            play_ready(mut c)
+            c.talking = speaking(c)
+            sway(mut c, Mac.loudness())
+            c.still += 1
+            c.rest += 1
+            c.ticks += 1
+            if c.ticks % 8 == 0 { look_at_board(mut c); recall(mut c) }
+            c.open_for += 1
+            let over = turn_over(c)
+            if due(c) { send_typed(mut c) }
+            if over { set_muted(mut c, true) }
+            cmds.after(std.time.millis(40), .Tick)
+        }
+        .Edit(text) => if text != c.typed {
+            c.typed = move text
+            c.still = 0
+            if c.typed.trim().is_empty() { c.queued = false }
+        }
+        .Send => {
+            if c.typed.trim().is_empty() || !c.joined { return move cmds }
+            silence(mut c)
+            send_typed(mut c)
+        }
+        .Answer(allow) => { silence(mut c); decide(mut c, allow) }
+    }
+    move cmds
+}
+
+fn status(c: Call) -> str {
+    if c.dead { "The agent stopped" }
+    else if !c.joined { "Ready when you are" }
+    else if c.ear.hearing { "Hearing you" }
+    else if c.talking { "Speaking" }
+    else if c.asks.len() > 0 { "Waiting for your OK" }
+    else if c.busy || c.next_play < c.next_say { "Working on it" }
+    else if c.muted { if c.walkie { "Press your button to talk" } else { "You're muted" } }
+    else if c.walkie && !c.ready { "Wait for the tone" }
+    else { "Listening" }
+}
+
+fn talk_label(c: Call) -> str {
+    if c.walkie { if c.muted { "Talk" } else { "Done" } } else if c.muted { "Unmute" } else { "Mute" }
+}
+
+/// Move the drop with whoever is talking. The middle bar follows the voice and the others follow it a moment
+/// later, so each syllable runs outwards. With nobody talking it is the whole drop, standing still.
+fn sway(mut c: Call, voice: f32) {
+    let to: f32 = 1.0
+    if c.joined && c.ear.hearing { to = stretch(c.ear.level) } else if c.talking { to = stretch(voice) }
+    c.wave = [c.wave[0] + (to - c.wave[0]) * 0.6, c.wave[0], c.wave[1], c.wave[2]]
+}
+
+priv fn stretch(loudness: f32) -> f32 { 0.25 + std.f32.min(loudness * 6.0, 0.85) }
+
+/// The logo: seven bars that make a drop. Where each starts and ends, from the middle one outwards, out of 120.
+priv const BARS: [[f32; 2]; 4] = [[13.0, 109.0], [30.5, 107.5], [48.0, 102.5], [63.0, 91.0]]
+
+priv fn drop_mark(mut v: ui.View<Msg>, wave: [f32; 4], color: ui.Color) {
+    let k: f32 = 1.45
+    let look = v.style(ui.Style { bg: .Some(color), radius: 3.0 * k })
+    v.row("drop", ui.Box { w: .Hug, h: .Fixed(176.0), gap: 4.0 * k }) { mut v =>
+        for i in 0..7 {
+            let far = if i < 3 { 3 - i } else { i - 3 }
+            let (from, to) = (BARS[far][0], BARS[far][1])
+            let room = (to - from) * 1.1
+            v.col_ix(i, ui.Box { w: .Fixed(6.0 * k), h: .Fill }) { mut v =>
+                v.col("above", ui.Box { h: .Fixed(((from + to) - room) / 2.0 * k) }) { mut _v => }
+                v.col("room", ui.Box { h: .Fixed(room * k), justify: .Center }) { mut v =>
+                    v.rect("bar", ui.Box { w: .Fixed(6.0 * k), h: .Fixed((to - from) * wave[far] * k), style: look })
+                }
+            }
+        }
+    }
+}
+
+/// Where the call itself is drawn, under the bar.
+fn root_id() -> ui.Id { ui.key("window").child("root") }
+
+/// The theme, called Bone: warm darks, and warm white for what you press and for your voice. Red is only the logo
+/// and an agent talking. The web pages use the same colors.
+priv fn bone() -> ui.Theme {
+    ui.Theme {
+        bg: ui.Color.from_rgb(0x1A1817, 1.0), surface: ui.Color.from_rgb(0x12100F, 1.0), border: ui.Color.from_rgb(0x302C2A, 1.0)
+        text: ui.Color.from_rgb(0xF5F0EA, 1.0), muted: ui.Color.from_rgb(0xA59D95, 1.0), subtle: ui.Color.from_rgb(0x6A6664, 1.0), accent: ui.Color.from_rgb(0xF2E9DC, 1.0)
+    }
+}
+
+fn draw(c: Call, mut v: ui.View<Msg>) {
+    let t = bone()
+    let red = ui.Color.from_rgb(0xE5383B, 1.0)
+    let warm = ui.Color.from_rgb(0xF2E9DC, 1.0)
+    let amber = ui.Color.from_rgb(0xE0A458, 1.0)
+    let drop = if c.joined && c.muted && !c.talking { t.subtle } else if c.ear.hearing { warm } else if c.busy && !c.talking { amber } else { red }
+
+    let root = v.style(ui.Style { bg: .Some(t.bg) })
+    let bar = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets { left: 12.0, top: TITLE_BAR, right: 12.0, bottom: 6.0, specified: true } })
+    let left = v.style(ui.Style { pad: ui.Insets.all(24.0) })
+    let right = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(20.0) })
+    let title = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })
+    let small = v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+    let mono = v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+    let body = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_REGULAR) })
+    let card = v.style(ui.Style { bg: .Some(t.surface), radius: 12.0, border_w: 1.5, border: .Some(amber), pad: ui.Insets.all(14.0) })
+    let entry = v.style(ui.Style {
+        bg: .Some(t.bg), hover_bg: .Some(t.border), radius: 8.0, pad: ui.Insets.all(12.0)
+    })
+    let heading = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) })
+    let strip = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.xy(20.0, 12.0) })
+    let go = v.style(ui.Style {
+        bg: .Some(warm), hover_bg: .Some(ui.Color.from_rgb(0xFFFFFF, 1.0)), color: .Some(ui.Color.from_rgb(0x1A1512, 1.0)), radius: 6.0
+        pad: ui.Insets.xy(16.0, 11.0), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+    })
+    let plain = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x262321, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x312D2A, 1.0)), color: .Some(t.text), radius: 6.0
+        border_w: 1.0, border: .Some(t.border), pad: ui.Insets.xy(14.0, 10.0), font: ui.Font.sized(14.0, ui.FACE_MEDIUM)
+    })
+
+    // What needs an answer is never folded away.
+    let folded = c.folded && c.asks.len() == 0
+    v.col("window", ui.Box { h: .Fill, style: root }) { mut v =>
+        v.row("bar", ui.Box { gap: 10.0, align: .Center, style: bar }) { mut v =>
+            ui.kit.icon_button(mut v, "fold", if folded { "Show call controls" } else { "Hide call controls" }, "sidebar.left", .Md, .Ghost, .Dark, .Fold)
+            if folded {
+                if c.joined { ui.kit.button(mut v, "talk", talk_label(c), ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .Mute) }
+                v.text("state", status(c), small)
+            }
+            v.row("gap", ui.Box {}) { mut _v => }
+            // While the board is out, the button that hides it is on the board.
+            if c.joined && !c.board {
+                if c.cards > 0 { v.text_box("count", "${c.cards}", .Hug, .Hug, small) }
+                ui.kit.icon_button(mut v, "board", "Show board", "sidebar.right", .Md, .Ghost, .Dark, .Board)
+            }
+        }
+        if c.offer {
+            v.row("offer", ui.Box { gap: 10.0, align: .Center, style: strip }) { mut v =>
+                v.col("say", ui.Box { gap: 2.0 }) { mut v =>
+                    v.text("what", "See your conversations anywhere", heading)
+                    v.text("how", "Shared rooms are kept on the Bloodline server, so your browser and other devices can open them. Calls stay on this Mac.", small)
+                }
+                v.button_styled("no", "Not now", plain, .Share(false))
+                v.button_styled("yes", "Turn on", go, .Share(true))
+            }
+        }
+        v.row("root", ui.Box { h: .Fill }) { mut v =>
+            if !folded {
+                v.col("left", ui.Box { w: .Fixed(380.0), h: .Fill, gap: 18.0, align: .Center, justify: .Center, style: left }) { mut v =>
+                    v.col("space", ui.Box { h: .Fixed(176.0), align: .Center, justify: .Center }) { mut v =>
+                        drop_mark(mut v, c.wave, drop)
+                    }
+                    v.text("state", status(c), title)
+                    v.text("place", if c.resumed { "${c.place}, continuing a session" } else { c.place }, small)
+                    v.row("controls", ui.Box { w: .Hug, gap: 10.0 }) { mut v =>
+                        if !c.joined {
+                            v.button_styled("join", "Join", go, .Join)
+                        } else {
+                            v.button_styled("mute", talk_label(c), plain, .Mute)
+                            if c.busy { v.button_styled("stop", "Stop agent", plain, .Stop) }
+                            v.button_styled("leave", "Leave", plain, .Leave)
+                        }
+                    }
+                    v.button_styled("walkie", if c.walkie { "Button to talk: on" } else { "Button to talk: off" }, plain, .Walkie)
+                    v.button_styled("aloud", if c.quiet { "Spoken replies: off" } else { "Spoken replies: on" }, plain, .Aloud)
+                    if c.joined { v.button_styled("recent", if c.browsing { "Back to this call" } else { "Recent calls" }, plain, .Browse) }
+                    if c.shared {
+                        v.row("shared", ui.Box { w: .Hug, gap: 10.0 }) { mut v =>
+                            v.button_styled("rooms", "Open shared rooms", plain, .Rooms)
+                            v.button_styled("off", "Turn off", plain, .Share(false))
+                        }
+                    } else if !c.offer && !c.shared_setting.is_empty() { v.button_styled("share", "Shared rooms: off", plain, .Share(true)) }
+                    if c.asks.len() > 0 {
+                        v.col("ask", ui.Box { gap: 10.0, style: card }) { mut v =>
+                            v.text("what", c.asks[0].title, body)
+                            v.text("detail", c.asks[0].detail, mono)
+                            v.text("how", if c.asks[0].by_voice && !c.quiet { "Say \"allow\" or \"deny\", or click." } else { "Click to allow. You can say \"deny\"." }, small)
+                            v.row("answer", ui.Box { gap: 10.0 }) { mut v =>
+                                v.button_styled("allow", "Allow", go, .Answer(true))
+                                v.button_styled("deny", "Deny", plain, .Answer(false))
+                            }
+                        }
+                    }
+                }
+            }
+            v.col("right", ui.Box { h: .Fill, gap: 14.0, style: right }) { mut v =>
+                if listing(c) {
+                    v.text("recent", if c.recent.len() == 0 { "No other calls yet" } else if c.joined { "Pick up a recent call. This one ends, and joins the list." } else { "Pick up a recent call" }, small)
+                    v.scroll("calls", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+                        for i in 0..c.recent.len() {
+                            v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                                v.col("call", ui.Box { gap: 4.0, style: entry }) { mut v =>
+                                    v.text("title", c.recent[i].title, body)
+                                    v.text("when", "${c.recent[i].when}  ·  ${c.recent[i].label}", small)
+                                }
+                                v.on_click(.Pick(i))
+                                if c.dropping == .Some(i) {
+                                    v.button_styled("yes", "Delete call", go, .Dropped(i))
+                                    v.button_styled("no", "Keep", plain, .Keep)
+                                } else { v.button_styled("drop", "Delete", plain, .Drop(i)) }
+                            }
+                        }
+                    }
+                    return
+                }
+                // The Mac draws the transcript here, so that it can be selected. See show_lines.
+                v.col("log", ui.Box { h: .Fill }) { mut _v => }
+                if c.queued {
+                    v.col("queued", ui.Box { gap: 4.0, style: entry }) { mut v =>
+                        v.text("why", if c.busy { "Queued. It sends when the agent finishes. Edit it below, or press Send to send it now." } else { "Go on. It sends once you pause." }, small)
+                        if c.typed.len() > 60 { v.text("whole", c.typed, body) }
+                    }
+                }
+                v.row("type", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    v.field("text", "Or type a message", c.typed, ui.FieldSpec {}, { move s => Msg.Edit(move s) })
+                    v.on_key(.Enter, ui.Mods {}, .Send)
+                    v.button_styled("send", "Send", go, .Send)
+                }
+            }
+        }
+    }
+}
+
+/// Start the programs for a call to an agent in `place`, or to a copy of the session `resume`.
+fn open_line(place: str, resume: str) -> (Call, std.sys.PipeChild) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, NotFound } {
+    let me = if std.sys.Env.arg0_bytes() is .Some(b) { std.text.from_utf8_lossy(b.view_of()) } else { "" }
+    let backend = std.path.join(std.path.parent(std.path.parent(me)?)?, "Resources/backend")
+    let calls = calls_folder()
+    std.sys.Fs.make_dir_all(calls)?
+    let dir = std.path.join(calls, "${std.time.wall_ns()}")
+    std.sys.Fs.create_dir_mode(dir, 0o700)?
+    if !resume.is_empty() { std.sys.Fs.write_atomic(std.path.join(dir, "from"), std.bytes.of_str(resume))?; keep_board(resume, dir) }
+
+    let setting = std.path.join(std.path.parent(calls)?, "button-to-talk")
+    let walkie = std.sys.Fs.exists(setting) ?? false
+    let quiet_setting = std.path.join(std.path.parent(calls)?, "quiet")
+    let quiet = std.sys.Fs.exists(quiet_setting) ?? false
+    let shared_setting = std.path.join(std.path.parent(calls)?, "shared-rooms")
+    let shared = std.sys.Fs.exists(shared_setting) ?? false
+    let offer = !shared && !(std.sys.Fs.exists("${shared_setting}-off") ?? false)
+
+    // The backend ends the call's programs when this pipe closes, however the window goes away.
+    let cmd = std.sys.command("/bin/bash")
+    cmd.args = [backend, dir.clone(), place.clone(), resume.clone()]
+    cmd.stdout = .Null
+    cmd.stderr = .File { path: std.path.join(dir, "backend.log") }
+    let helper = std.sys.spawn_stdin(cmd)?
+    (Call { dir: move dir, place: place.clone(), resumed: !resume.is_empty(), walkie: walkie, setting: move setting, quiet: quiet, quiet_setting: move quiet_setting, shared: shared, offer: offer, shared_setting: move shared_setting }, move helper)
+}
+
+fn join_soon(mut _c: Call, move _msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    cmds.after(std.time.millis(50), .Join)
+    move cmds
+}
+
+/// Whether recent calls are shown where the transcript goes.
+fn listing(c: Call) -> bool { c.browsing || (!c.joined && c.recent.len() > 0) }
+
+/// What the Mac's text view has been given so far.
+struct Shown { dir: str = "", before: u64 = 0, count: u64 = 0, last: u64 = 0 }
+
+/// Give the transcript's text view what is new, and put it where the window left room for it. It keeps
+/// the newest line in view by itself, unless you have scrolled back to read.
+fn show_lines(w: ui.Scene<Msg>, c: Call, mut seen: Shown) needs { Mac } {
+    if seen.dir != c.dir || seen.before != c.before || c.lines.len() < seen.count { Mac.log_clear(); seen = Shown { dir: c.dir.clone(), before: c.before } }
+    let room: Option<ui.Rect> = if listing(c) { .None } else { w.rect_of(root_id().child("right").child("log")) }
+    if room is .Some(r) { Mac.log_place(r.x, r.y, r.w, r.h) } else { Mac.log_place(0.0, 0.0, 0.0, 0.0) }
+    // Only the last line ever changes.
+    let from = if seen.count > 0 { seen.count - 1 } else { 0 }
+    for i in from..c.lines.len() {
+        if i + 1 == seen.count && c.lines[i].text.len() == seen.last { continue }
+        let who: i32 = match c.lines[i].who { .You => 0, .Agent => 1, .Action => 2, .Problem => 3 }
+        Mac.log_line(i, who, std.bytes.of_str(c.lines[i].text))
+        seen.last = c.lines[i].text.len()
+    }
+    seen.count = c.lines.len()
+}
+
+/// `ui.run`, plus joining by itself when the call was started from a terminal or a session, and
+/// moving to an earlier call when one is clicked. `first` is sent as if you had done it.
+fn run_window(move state: Call, move first: Option<Msg>, mut lines: Vec<std.sys.PipeChild>) -> u8 needs { Mac, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, ui.WindowHost } {
+    let c = move state
+    let sh = ui.Window.open(960.0, 620.0, "Bloodline", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    let scene = ui.Scene.new<Msg>(960.0, 620.0)
+    // The loop sleeps until something happens, so the timer has to be set before it starts.
+    match move first {
+        .Some(.Join) => ui.dispatch_with(mut scene, mut c, .Edit(""), draw, join_soon)
+        .Some(.Pick(i)) => ui.dispatch_with(mut scene, mut c, .Edit(""), draw, { mut _c, move _m, move cmds => cmds.after(std.time.millis(50), .Pick(i)); move cmds })
+        _ => {}
+    }
+    let (drv, pump) = ui.engine.RunDriver.begin(mut sh, mut scene, 16u64)
+    let seen = Shown {}
+    let done = false
+    defer { if !done { drv.abort(mut scene) } }
+    loop {
+        match move pump {
+            .Done => break
+            .Draw => {
+                draw(c, mut scene.draft)
+                let (next_d, next_p) = ui.engine.RunDriver.after_draw(move drv, mut sh, mut scene, 16u64)
+                drv = move next_d
+                pump = move next_p
+                show_lines(scene, c, mut seen)
+            }
+            .On { msg } => {
+                let asked = on(mut c, move msg, ui.dispatch_prepare(mut scene))
+                if c.relist {
+                    c.relist = false
+                    c.recent = recent_calls(c.dir)
+                    c.browsing = true
+                    c.dropping = .None
+                }
+                if c.dropped is .Some(i) {
+                    c.dropped = .None
+                    drop_call(mut c, i)
+                }
+                if c.picked is .Some(i) {
+                    c.picked = .None
+                    if pick_up(mut c, i, mut lines) { asked.after(std.time.millis(50), .Join) }
+                }
+                ui.dispatch_enqueue(mut scene, move asked)
+                pump = drv.after_on(mut scene)
+                show_lines(scene, c, mut seen)
+            }
+        }
+    }
+    done = true
+    0
+}
+
+/// Put a call from the list in the Trash, with the ones it carried on from.
+fn drop_call(mut c: Call, i: u64) needs { Mac, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let gone = true
+    for d in spare_calls(c.recent[i].dirs) { if Mac.rooms_trash(std.bytes.of_str(d)) != 0 { gone = false } }
+    c.recent = recent_calls(c.dir)
+    if !gone { show(mut c, .Problem, "Could not put that call in the Trash.") }
+}
+
+/// Swap the agent that was waiting for the one you had before.
+fn pick_up(mut c: Call, i: u64, mut lines: Vec<std.sys.PipeChild>) -> bool needs { Mac, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    try {
+        let (next, line) = open_line(c.recent[i].place, c.recent[i].session)?
+        for old in mut lines { old.close_stdin() }
+        Mac.board_set(std.bytes.of_str("{\"cards\":[]}"))
+        if c.board { Mac.board_show(0) }
+        lines.push(move line)
+        next.muted = c.muted
+        next.deaf = c.deaf
+        next.ticking = c.ticking
+        next.folded = c.folded
+        c = move next
+        true
+    } catch {
+        std.sys.IoError { .. } => { c.recent.clear(); c.browsing = false; show(mut c, .Problem, "Could not pick that call up."); false }
+        NotFound { .. } => { c.recent.clear(); c.browsing = false; show(mut c, .Problem, "Could not pick that call up."); false }
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, NotFound } {
+    provide { std.sys.Host, Mac, ui.WindowHost } {
+        if (std.sys.Env.arg(0) ?? "") == "--play" { return play_stdin((std.sys.Env.arg(1) ?? "") == "--silent")? }
+        if (std.sys.Env.arg(0) ?? "") == "--probe" { return probe(std.sys.Env.arg(1) ?? "", false)? }
+        if (std.sys.Env.arg(0) ?? "") == "--probe-scroll" { return probe_scroll(std.sys.Env.arg(1) ?? "")? }
+        if (std.sys.Env.arg(0) ?? "") == "--probe-board" { return probe_board(std.sys.Env.arg(1) ?? "")? }
+        if (std.sys.Env.arg(0) ?? "") == "--probe-rooms" { return probe_rooms(std.sys.Env.arg(1) ?? "")? }
+        if (std.sys.Env.arg(0) ?? "") == "--board" { return serve_board(std.sys.Env.arg(1) ?? "")? }
+        if (std.sys.Env.arg(0) ?? "") == "--probe-auto" { return probe(std.sys.Env.arg(1) ?? "", true)? }
+        let home = std.sys.Env.var("HOME") ?? "/tmp"
+        let place = std.path.join(home, "workspace")
+        if !(std.sys.Fs.exists(place) ?? false) { place = home }
+        let resume = ""
+        let first: Option<Msg> = .None
+        let quiet = false              // for tests: no sound, and the microphone ignored
+        let i: u64 = 0
+        while std.sys.Env.arg(i) is .Some(flag) {
+            match flag {
+                "--dir" => { place = std.sys.Env.arg(i + 1) ?? place; i += 1 }
+                "--resume" => { resume = std.sys.Env.arg(i + 1) ?? ""; i += 1 }
+                "--join" => first = .Some(.Join)
+                "--pick-newest" => first = .Some(.Pick(0))      // for tests
+                "--quiet" => quiet = true
+                _ => {}
+            }
+            i += 1
+        }
+        let recent = if resume.is_empty() { recent_calls("") } else { Vec.new() }
+        let (c, line) = open_line(place, resume)?
+        c.recent = move recent
+        c.deaf = quiet
+        if quiet { Mac.volume(0.0) }
+        let lines: Vec<std.sys.PipeChild> = [move line]
+        let code = run_window(move c, move first, mut lines)
+        Mac.stop()
+        for l in move lines {
+            let _ = std.sys.PipeChild.close_exit(move l) catch { std.sys.IoError { .. } => .Unknown }
+        }
+        code
+    }
+}
+
+test "what was said before a call goes above what is said in it" {
+    let old = earlier_lines("{\"who\":\"you\",\"text\":\"Hi\"}\n{\"who\":\"agent\",\"text\":\"Two\\nlines\"}\n\nnot json\n")
+    assert old.len() == 2
+    assert old[0].who == .You && old[1].who == .Agent && old[1].text == "Two\nlines"
+}
+
+test "what you say while the agent works waits in the box, and goes when it is done" {
+    let c = Call { dir: "", busy: true, hush: true }
+    queue_up(mut c, "First thing.")
+    queue_up(mut c, "And another.")
+    assert c.typed == "First thing. And another." && !c.hush
+    assert !due(c)
+    c.busy = false
+    assert !due(c)
+    c.rest = 40
+    assert due(c)
+    c.still = 0
+    assert !due(c)
+}
+
+test "a turn in button-to-talk ends after the thought does, or if there never was one" {
+    let c = Call { dir: "", walkie: true, ready: true, spoke: true, typed: "Do it now." }
+    assert !turn_over(c)
+    c.rest = 40
+    assert turn_over(c)
+    c.typed = "Do it because the"
+    assert !turn_over(c)
+    c.spoke = false
+    assert !turn_over(c)
+    c.open_for = 250
+    assert turn_over(c)
+    c.walkie = false
+    assert !turn_over(c)
+}

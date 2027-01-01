@@ -1,0 +1,31 @@
+#!/bin/bash
+# What was said before in a Claude Code session, one JSON line per message: {"who":"you"|"agent","text":…}
+# Usage: earlier SESSION CALLS_DIR
+# A copy of a session starts at its last summary, so older words are looked up in the call it was copied from.
+set -uo pipefail
+S="$1" CALLS="$2" FILES=() SEEN=" "
+while [[ "$S" =~ ^[0-9a-f-]{36}$ ]] && [ "${#FILES[@]}" -lt 40 ] && [[ "$SEEN" != *" $S "* ]]; do
+  SEEN="$SEEN$S "
+  F="$(ls "$HOME"/.claude/projects/*/"$S.jsonl" 2>/dev/null | head -1)"
+  [ -n "$F" ] || break
+  FILES=("$F" ${FILES[@]+"${FILES[@]}"})
+  LOG="$(grep -lF -m1 "\"session_id\":\"$S\"" "$CALLS"/*/agent.jsonl 2>/dev/null | head -1)"
+  [ -n "$LOG" ] || break
+  S="$(cat "$(dirname "$LOG")/from" 2>/dev/null)"
+done
+[ "${#FILES[@]}" -gt 0 ] || exit 0
+/usr/bin/jq -nc '
+  def words: if type == "string" then . elif type == "array" then ([.[] | select(.type == "text") | .text] | join("\n")) else "" end;
+  reduce (inputs | select((.isMeta or .isCompactSummary or .isSidechain) | not)
+    | if .type == "user" then {id: .uuid, who: "you", text: (.message.content | words)}
+      elif .type == "assistant" then {id: .uuid, who: "agent", text: (.message.content | words)}
+      elif .type == "attachment" and .attachment.type == "queued_command" and .attachment.commandMode == "prompt"
+        then {id: .uuid, who: "you", text: (.attachment.prompt | words)}
+      else empty end
+    | select(.text != "")
+    | if .text | contains("<system-reminder>") then .text |= gsub("<system-reminder>.*?</system-reminder>"; ""; "m") else . end
+    | .text |= (sub("^\\s+"; "") | sub("\\s+$"; ""))
+    | select(.text != "" and .text != "Tool loaded." and .text != "No response requested."
+        and (.text | test("^(<|\\[Request interrupted|\\(Sent by Bloodline, |Base directory for this skill)") | not))) as $m
+    ({seen: {}, out: []}; if .seen[$m.id] then . else .seen[$m.id] = true | .out += [$m | {who, text}] end)
+  | .out[-400:][]' "${FILES[@]}"

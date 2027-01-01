@@ -1,0 +1,20 @@
+Package {
+    name: "call"
+    version: "0.1.0"
+    entry: "call.main"
+    deps: [
+        Dep { name: "audio", source: .Blood },
+        Dep { name: "motion", source: .Blood },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.tokens", source: .Blood },
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["vc_audio_*", "vc_board_*", "vc_log_*", "vc_rooms_*"]
+        macos: Link {
+            c_sources: ["audio/audio_mac.c", "audio/mute_mac.m", "board/board_mac.m", "log/log_mac.m", "rooms/rooms_mac.m"]
+            include_dirs: ["audio", "board", "log", "rooms"]
+            c_flags: ["-std=c23"]
+            frameworks: ["AudioToolbox", "CoreAudio", "CoreFoundation", "Foundation", "AVFAudio", "MediaPlayer", "Cocoa", "WebKit"]
+        }
+    } }
+}

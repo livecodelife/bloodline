@@ -1,0 +1,38 @@
+#!/bin/bash
+# Put a Claude Code agent on a Bloodline call.
+#   bloodline               in a terminal: a new agent in this folder
+#                           inside a Claude Code session: a copy of that session joins
+#   bloodline FOLDER        a new agent in FOLDER
+#   bloodline --resume ID   a copy of an earlier session
+set -euo pipefail
+HERE="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+APP="$HERE/build/Bloodline.app"
+case "$HERE" in *.app/Contents) APP="${HERE%/Contents}" ;; esac      # an installed app, not the source folder
+RESUME=""
+case "${1:-}" in
+  -h|--help) sed -n '2,6s/^# \{0,1\}//p' "$0"; exit ;;
+  --resume) RESUME="${2:?Which session? Give its ID.}" ;;
+  "") RESUME="${CLAUDE_CODE_SESSION_ID:-}" ;;
+esac
+if [ -n "$RESUME" ]; then
+  [[ "$RESUME" =~ ^[0-9a-f-]{36}$ ]] || { echo "Not a session ID: $RESUME" >&2; exit 1; }
+  LOG="$(ls "$HOME"/.claude/projects/*/"$RESUME.jsonl" 2>/dev/null | head -1)" || true
+  [ -n "$LOG" ] || { echo "No session $RESUME on this Mac." >&2; exit 1; }
+  # Claude Code finds a session only from the folder it was started in.
+  FOLDER="$(/usr/bin/jq -rn 'first(inputs | .cwd // empty)' "$LOG")"
+else
+  FOLDER="${1:-$PWD}"
+fi
+FOLDER="$(cd "$FOLDER" && pwd)"
+
+# One agent is on the line at a time: the new one takes over. It opens first, because the old one may
+# be the call this is running in, which ends when that window closes. (-a counts our own parents.)
+OLD="$(pgrep -a -f "^$APP/Contents/MacOS/bloodline( --(dir|resume|join) .*)?\$" || true)"
+if [ -d "$HERE/build/next/Bloodline.app" ]; then
+  rm -rf "$HERE/build/previous"; mkdir "$HERE/build/previous"
+  [ ! -d "$APP" ] || mv "$APP" "$HERE/build/previous/"
+  mv "$HERE/build/next/Bloodline.app" "$APP"
+fi
+open -n "$APP" --args --dir "$FOLDER" ${RESUME:+--resume "$RESUME"} --join ${BLOODLINE_QUIET:+--quiet}
+if [ -n "$RESUME" ]; then echo "A copy of this session is joining Bloodline, in $FOLDER."; else echo "A new agent is joining Bloodline, in $FOLDER."; fi
+[ -z "$OLD" ] || kill $OLD

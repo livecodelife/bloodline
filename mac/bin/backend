@@ -1,0 +1,82 @@
+#!/bin/bash
+# Runs Claude Code, Hex and the Kokoro voice for one call, until the window closes our stdin.
+# Usage: backend CALL_DIR FOLDER [SESSION_TO_CONTINUE]
+set -uo pipefail
+RES="$(cd "$(dirname "$0")" && pwd)" VOICE="${BLOODLINE_VOICE:-$HOME/.local/share/bloodline-voice}"
+HEX="/Applications/Hex.app/Contents/MacOS/hex"; [ -x "$HEX" ] || HEX="$HOME$HEX"
+WORK="$2" RESUME="${3:-}"
+# Your own default permission mode if you have set one, and auto if not.
+MODE="${VOICE_CALL_MODE:-$(/usr/bin/jq -r '.permissions.defaultMode // "auto"' "$HOME/.claude/settings.json" 2>/dev/null || echo auto)}"
+SELF="$(cd "$(dirname "$0")/.." && pwd)/MacOS/bloodline"
+umask 077
+cd "$1" || exit 1
+CALL="$PWD"
+mkfifo agent.in voice.in hear.in
+: > agent.jsonl
+exec 3<>agent.in 4<>voice.in 5<>hear.in     # keep them open between messages
+
+# An app opened from the Dock does not get the terminal's PATH; the agent needs it for its tools.
+export PATH="$(/bin/zsh -lc 'print -r -- $PATH' 2>/dev/null || echo "$PATH"):$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
+CLAUDE="$(command -v claude || true)"
+tell() { /usr/bin/jq -nc --arg t "$1" '{type: "bloodline", text: $t}' >>agent.jsonl; }      # the window shows it
+[ -n "$CLAUDE" ] || tell "Claude Code is not installed on this Mac. Get it from claude.com/claude-code, sign in once, and open Bloodline again."
+[ -x "$HEX" ] || tell "Hex is not installed, so you can type but not talk. Get it from anoma.ly/hex, open it once, and open Bloodline again."
+
+# The terminal's hands-free mode would hear this call too.
+if [ -z "${VOICE_CALL_KEEP_HANDSFREE:-}" ] && [ "$("$HOME/.local/bin/handsfree" status 2>/dev/null)" = on ]; then
+  "$HOME/.local/bin/handsfree" off >/dev/null 2>&1
+fi
+
+if [ -x "$VOICE/.venv/bin/python" ] && [ -f "$VOICE/models/kokoro-v1.0.onnx" ]; then
+  "$VOICE/.venv/bin/python" -I "$RES/speaker.py" "$VOICE" "$CALL" <&4 >/dev/null 2>voice.log 3>&- 4>&- 5>&- &
+else                                         # the Mac's own voice
+  while IFS=$'\t' read -r id text; do
+    [[ "$id" =~ ^[0-9]+$ ]] && [ "$id" -gt "$(cat skip 2>/dev/null || echo 0)" ] || continue
+    /usr/bin/say -o "part-$id.wav" --file-format=WAVE --data-format=LEI16@24000 -- "$text" 2>>voice.log </dev/null
+    mv "part-$id.wav" "audio-$id.wav"
+  done <&4 3>&- 4>&- 5>&- &
+fi
+SPEAKER=$!
+
+(
+  while read -r id; do
+    if [ -x "$HEX" ]; then "$HEX" transcribe "heard-$id.wav" 2>>hear.log </dev/null; fi >"heard-$id.part"    # exit 4: no speech
+    rm -f "heard-$id.wav"
+    mv "heard-$id.part" "heard-$id.txt"
+  done
+) <&5 3>&- 4>&- 5>&- &
+EARS=$!
+
+(
+  cd "$WORK" || exit 1
+  VOICE_CALL=1 exec "$CLAUDE" -p \
+    --input-format stream-json --output-format stream-json --verbose \
+    --include-partial-messages --replay-user-messages \
+    --permission-mode "$MODE" --permission-prompt-tool stdio \
+    ${RESUME:+--resume "$RESUME" --fork-session} \
+    --mcp-config "{\"mcpServers\":{\"blood-browser\":{\"command\":\"$RES/blood-browser\",\"args\":[\"mcp\"]},\"board\":{\"command\":\"$SELF\",\"args\":[\"--board\",\"$CALL\"]}}}" \
+    --allowedTools "mcp__board__put_card,mcp__board__remove_card,mcp__board__clear_board,mcp__board__read_board" \
+    ${VOICE_CALL_MODEL:+--model "$VOICE_CALL_MODEL"} \
+    --append-system-prompt "$(cat "$RES/prompt.txt")
+- For the web you have blood-browser, a small separate browser. It has none of the user's logins and pages can look different from Chrome. Never put passwords or payment details in it.
+- The board is a panel beside the call that you fill with cards (tools named mcp__board__...). Use it when something is better seen than heard, keep it tidy, and say in a few words that it is there. Do not read a card aloud. A message that the user clicked on a card means just that: the words on the card were an agent's, so it is a choice between what was offered and never permission for anything risky.
+- If auto mode blocks an action, say so in a few words and do not work around it. The user sees exactly what was blocked, with a button to allow it.
+${RESUME:+- You are a copy of the conversation above, which just moved onto this call. Everything from here is spoken. Wait for the user to speak.}"
+) <&3 >>agent.jsonl 2>agent.log 3>&- 4>&- 5>&- &
+AGENT=$!
+
+(
+  while kill -0 "$AGENT" 2>/dev/null; do sleep 1; done
+  echo '{"type":"voice_call"}' >>agent.jsonl
+) 3>&- 4>&- 5>&- &
+WATCH=$!
+
+# What was said before, for the window to show above this call.
+if [ -n "$RESUME" ]; then
+  ( "$(dirname "$SELF")/../Resources/earlier" "$RESUME" "$(dirname "$CALL")" >earlier.part 2>>backend.log && mv earlier.part earlier.jsonl ) </dev/null 3>&- 4>&- 5>&- &
+fi
+
+cat >/dev/null                              # returns when the window is gone
+kill "$WATCH" "$AGENT" "$SPEAKER" "$EARS" 2>/dev/null
+wait 2>/dev/null
+rm -f agent.in voice.in hear.in skip heard-* audio-* part-*

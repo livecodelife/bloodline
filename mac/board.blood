@@ -1,0 +1,234 @@
+/// The board: cards an agent puts beside the call. They live in `board.json` in the call's folder.
+/// `bloodline --board CALL_DIR` is an MCP server that edits it, for any agent on the call; the window
+/// (and one day a web app) shows whatever is in it, using board/board.html.
+namespace call
+
+/// `page` is the page it is on, and `asked` the one its agent last asked for (see pages.blood).
+struct Card { id: str, title: str, kind: str, content: str, page: str, asked: str }
+struct Board { cards: Vec<Card>, pages: Vec<str> }
+
+priv const MOST_CARDS: u64 = 80
+priv const MOST_BYTES: u64 = 400_000
+priv const MOST_PICTURE: u64 = 6_000_000
+priv const MOST_BOARD: u64 = 40_000_000
+
+fn board_of(text: str) -> Board {
+    let out: Vec<Card> = Vec.new()
+    let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => .Null }
+    let list = child(v, "cards")
+    for i in 0..list.len() {
+        let c = list.at(i) catch { NotFound { .. } => .Null }
+        out.push(Card { id: word(c, "id"), title: word(c, "title"), kind: word(c, "kind"), content: word(c, "content"), page: word(c, "page"), asked: word(c, "asked") })
+    }
+    let pages: Vec<str> = Vec.new()
+    let names = child(v, "pages")
+    for i in 0..names.len() {
+        let p = names.at(i) catch { NotFound { .. } => .Null }
+        if p.as_str() is .Some(name) { pages.push(name.clone()) }
+    }
+    let b = Board { cards: move out, pages: move pages }
+    settle_pages(mut b)
+    b
+}
+
+fn board_text(b: Board) -> str {
+    let parts: Vec<str> = Vec.new()
+    for c in b.cards {
+        parts.push("{\"id\":${std.json.encode(c.id)},\"title\":${std.json.encode(c.title)},\"kind\":${std.json.encode(c.kind)},\"content\":${std.json.encode(c.content)},\"page\":${std.json.encode(c.page)},\"asked\":${std.json.encode(c.asked)}}")
+    }
+    let pages: Vec<str> = Vec.new()
+    for p in b.pages { pages.push(std.json.encode(p)) }
+    "{\"cards\":[${joined(parts, ",")}],\"pages\":[${joined(pages, ",")}]}"
+}
+
+priv fn joined(parts: Vec<str>, by: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..parts.len() {
+        if i > 0 { out.push_str(by) }
+        out.push_str(parts[i])
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn read_board(dir: str) -> Board needs { std.sys.Fs } {
+    board_of(std.sys.Fs.read_text(std.path.join(dir, "board.json")) ?? "")
+}
+
+fn write_board(dir: str, b: Board) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(std.path.join(dir, "board.json"), std.bytes.of_str(board_text(b)))?
+}
+
+/// Everything but the card `id`, or nothing at all when `id` is empty.
+fn without(move cards: Vec<Card>, id: str) -> Vec<Card> {
+    let out: Vec<Card> = Vec.new()
+    if id.is_empty() { return move out }
+    for c in move cards { if c.id != id { out.push(move c) } }
+    move out
+}
+
+/// Add a card at the end, or change the one with the same id where it is.
+fn with(move cards: Vec<Card>, move card: Card) -> Vec<Card> {
+    let out: Vec<Card> = Vec.new()
+    let placed = false
+    for c in move cards {
+        if c.id == card.id {
+            out.push(Card { id: card.id.clone(), title: card.title.clone(), kind: card.kind.clone(), content: card.content.clone(), page: card.page.clone(), asked: card.asked.clone() })
+            placed = true
+        } else { out.push(move c) }
+    }
+    if !placed { out.push(move card) }
+    move out
+}
+
+priv const TOOLS: str = r#"{"tools":[
+{"name":"put_card","description":"Put a card on the board beside the user's call, or replace the card that has the same id. Use it for what is better seen than heard: a status list, a table, a small chart, a diagram, code. Several agents share the board, so leave cards you did not make alone unless asked. The board is a dark column about 390 pixels wide, and the user can open one card to fill the screen, so let wide things grow. Cards cannot use the network, so inline everything. Links do not open. A button can talk back to you: give any element data-send=\"some words\", or call board.send(words) from a click, and you get a message that it was clicked. For a picture use kind image.","inputSchema":{"type":"object","properties":{"id":{"type":"string","description":"Short stable name, such as build-status. Reuse it to update the card."},"title":{"type":"string","description":"A few words shown above the card."},"kind":{"type":"string","enum":["markdown","html","javascript","image"],"description":"markdown for text, lists and tables. html may include style and script tags. javascript runs with an empty element called root to draw in. image shows a picture file: give its full path as content. PNG, JPEG, GIF, WebP or SVG, up to 6 MB."},"content":{"type":"string"},"page":{"type":"string","description":"The page of the board it goes on, such as Design. A new name makes a new page. Leave it out for the first page, or to keep the card where it is. Use pages to keep separate topics apart, not for every card."}},"required":["id","title","kind","content"]}},
+{"name":"remove_card","description":"Take one card off the board.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}},
+{"name":"edit_pages","description":"Change the board's pages, which the user sees as tabs. add makes an empty page. rename gives page the name in to. remove takes a page away with every card on it. move puts the card id on the page in to. Rename or remove only when the user asks for it.","inputSchema":{"type":"object","properties":{"what":{"type":"string","enum":["add","rename","remove","move"]},"page":{"type":"string"},"to":{"type":"string"},"id":{"type":"string"}},"required":["what"]}},
+{"name":"clear_board","description":"Take every card off the board, including other agents' cards. Only when the user asks for that.","inputSchema":{"type":"object","properties":{}}},
+{"name":"read_board","description":"List the pages and cards on the board, or give an id to read that card's content.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}}}}
+]}"#
+
+/// What kind of picture the bytes are, whatever the file was called. Empty if none we show.
+priv fn picture_type(b: [u8]) -> str {
+    if b.len() < 16 { return "" }
+    if b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' { return "image/png" }
+    if b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF { return "image/jpeg" }
+    if b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8' { return "image/gif" }
+    if b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P' { return "image/webp" }
+    let start = std.text.from_utf8_lossy(b[0..(if b.len() > 1000 { 1000 } else { b.len() })]).trim()
+    if start.starts_with("<svg") || ((start.starts_with("<?xml") || start.starts_with("<!--")) && start.contains("<svg")) { return "image/svg+xml" }
+    ""
+}
+
+/// The picture file at `path`, as the page takes it, or an `error: ` in words.
+priv fn picture_at(path: str) -> str needs { std.sys.Fs } {
+    if !path.starts_with("/") { return "error: Give the picture's full path, starting with a slash." }
+    let size = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return "error: There is no file at ${path}." }
+    if size.len > MOST_PICTURE { return "error: That picture is over 6 MB." }
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return "error: Could not read ${path}." }
+    let kind = picture_type(bytes)
+    if kind.is_empty() { return "error: That is not a PNG, JPEG, GIF, WebP or SVG." }
+    "data:${kind};base64,${std.enc.base64_str(bytes, .Standard)}"
+}
+
+priv struct Reply { text: str, failed: bool }
+priv fn fine(move text: str) -> Reply { Reply { text: move text, failed: false } }
+priv fn wrong(move text: str) -> Reply { Reply { text: move text, failed: true } }
+
+fn use_board(dir: str, tool: str, a: std.json.Value) -> Reply needs { std.sys.Fs } fails { std.sys.IoError } {
+    let id = word(a, "id")
+    let b = read_board(dir)
+    match tool {
+        "put_card" => {
+            let kind = word(a, "kind")
+            if id.is_empty() { return wrong("The card needs an id.") }
+            if kind != "markdown" && kind != "html" && kind != "javascript" && kind != "image" { return wrong("kind must be markdown, html, javascript or image.") }
+            let content = if kind == "image" { picture_at(word(a, "content")) } else { word(a, "content") }
+            if kind == "image" && content.starts_with("error: ") { return wrong(content.replace("error: ", "")) }
+            if kind != "image" && content.len() > MOST_BYTES { return wrong("That is too big for one card. Keep it under 400 KB.") }
+            let title = word(a, "title")
+            let wanted = page_name(word(a, "page"))
+            if wanted.is_empty() && !word(a, "page").trim().is_empty() { return wrong("That page name is too long.") }
+            let old: Option<Card> = .None
+            for c in b.cards { if c.id == id { old = .Some(c.clone()) } }
+            let asked = match old { .Some(c) => if wanted.is_empty() { c.asked.clone() } else { wanted.clone() }, .None => wanted.clone() }
+            let page = page_for(mut b, old, wanted)
+            if page.is_empty() { return wrong("That is as many pages as a board can have.") }
+            b.cards = with(b.cards.clone(), Card { id: id.clone(), title: if title.is_empty() { id.clone() } else { title }, kind: kind, content: content, page: page.clone(), asked: asked })
+            if b.cards.len() > MOST_CARDS { return wrong("The board is full. Remove a card first.") }
+            let total: u64 = 0
+            for c in b.cards { total += c.content.len() }
+            if total > MOST_BOARD { return wrong("The pictures on the board take up too much room. Remove one first.") }
+            write_board(dir, b)?
+            fine(if b.pages.len() > 1 { "On the board, on the page ${page}." } else { "On the board." })
+        }
+        "remove_card" => {
+            let before = b.cards.len()
+            if id.is_empty() { return wrong("Which card? Give its id.") }
+            b.cards = without(b.cards.clone(), id)
+            if b.cards.len() == before { return wrong("There is no card called ${id}.") }
+            write_board(dir, b)?
+            fine("Removed.")
+        }
+        "edit_pages" => {
+            let why = change_pages(mut b, PageChange { what: word(a, "what"), page: word(a, "page"), to: word(a, "to"), id: id })
+            if !why.is_empty() { return wrong(why) }
+            write_board(dir, b)?
+            fine("Done.")
+        }
+        "clear_board" => { b.cards = Vec.new(); write_board(dir, b)?; fine("The board is empty.") }
+        "read_board" => {
+            let lines: Vec<str> = Vec.new()
+            if b.pages.len() > 1 && id.is_empty() { lines.push("Pages: ${joined(b.pages, "; ")}") }
+            for c in b.cards {
+                if c.id == id { return fine(if c.kind == "image" { "That card is a picture." } else { c.content.clone() }) }
+                lines.push("${c.id} (${c.kind}, on ${c.page}): ${c.title}")
+            }
+            if !id.is_empty() { return wrong("There is no card called ${id}.") }
+            fine(if lines.len() == 0 { "The board is empty." } else { joined(lines, "\n") })
+        }
+        _ => wrong("There is no tool called ${tool}.")
+    }
+}
+
+/// One MCP message in, one line out, or nothing for a notification.
+fn board_answer(dir: str, line: [u8]) -> str needs { std.sys.Fs } {
+    let o = std.json.Value.parse_bytes(line) catch { std.json.Bad { .. } => .Null }
+    let id = child(o, "id")
+    if id.is_null() { return "" }
+    let p = child(o, "params")
+    let result = match word(o, "method") {
+        "initialize" => {
+            let asked = word(p, "protocolVersion")
+            let version = if asked.is_empty() { "2025-06-18" } else { asked }
+            "{\"protocolVersion\":${std.json.encode(version)},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodline-board\",\"version\":\"0.1.0\"}}"
+        }
+        "ping" => "{}"
+        "tools/list" => TOOLS.replace("\n", "")
+        "tools/call" => {
+            let r = use_board(dir, word(p, "name"), child(p, "arguments")) catch { std.sys.IoError { .. } => wrong("Could not save the board.") }
+            "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(r.text)}}],\"isError\":${r.failed}}"
+        }
+        _ => return "{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},\"error\":{\"code\":-32601,\"message\":\"Not supported\"}}\n"
+    }
+    "{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},\"result\":${result}}\n"
+}
+
+fn serve_board(dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let some = std.bytes.Bytes.new()
+    let held: Vec<u8> = Vec.new()
+    while true {
+        some.clear()
+        if std.sys.Stdio.read_in(mut some)? == 0 { return 0 }
+        for b in some.view_of() {
+            if b != '\n' { held.push(b); continue }
+            let out = board_answer(dir, held)
+            held.clear()
+            if !out.is_empty() { std.sys.Stdio.write_out(std.bytes.of_str(out))? }
+        }
+    }
+    0
+}
+
+/// A call that carries on from an earlier one keeps its board.
+fn keep_board(session: str, dir: str) needs { std.sys.Fs, std.sys.Env } {
+    let calls = calls_folder()
+    for d in std.sys.Fs.list(calls) ?? Vec.new() {
+        let old = std.path.join(calls, d.name)
+        if old == dir || !(std.sys.Fs.exists(std.path.join(old, "board.json")) ?? false) { continue }
+        let log = head(std.path.join(old, "agent.jsonl")) ?? std.bytes.Bytes.new()
+        if session_of(log.view_of()) == session { write_board(dir, read_board(old)) ?? (); return }
+    }
+}
+
+test "a card is added, changed in place and removed" {
+    let mk = Card { id: "a", title: "A", kind: "html", content: "<b>\"1\"</b>", page: "", asked: "" }
+    let cards = with(Vec.new(), move mk)
+    cards = with(move cards, Card { id: "b", title: "B", kind: "markdown", content: "two\nlines", page: "", asked: "" })
+    cards = with(move cards, Card { id: "a", title: "A2", kind: "html", content: "3", page: "", asked: "" })
+    let back = board_of(board_text(Board { cards: move cards, pages: Vec.new() })).cards
+    assert back.len() == 2 && back[0].title == "A2" && back[0].content == "3" && back[1].content == "two\nlines"
+    let one = without(move back, "a")
+    assert one.len() == 1 && one[0].id == "b"
+    assert without(move one, "").len() == 0
+}
