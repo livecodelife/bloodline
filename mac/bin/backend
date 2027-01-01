@@ -55,7 +55,7 @@ EARS=$!
     --permission-mode "$MODE" --permission-prompt-tool stdio \
     ${RESUME:+--resume "$RESUME" --fork-session} \
     --mcp-config "{\"mcpServers\":{\"blood-browser\":{\"command\":\"$RES/blood-browser\",\"args\":[\"mcp\"]},\"board\":{\"command\":\"$SELF\",\"args\":[\"--board\",\"$CALL\"]}}}" \
-    --allowedTools "mcp__board__put_card,mcp__board__remove_card,mcp__board__clear_board,mcp__board__read_board" \
+    --allowedTools "mcp__board__put_card,mcp__board__remove_card,mcp__board__edit_pages,mcp__board__clear_board,mcp__board__read_board" \
     ${VOICE_CALL_MODEL:+--model "$VOICE_CALL_MODEL"} \
     --append-system-prompt "$(cat "$RES/prompt.txt")
 - For the web you have blood-browser, a small separate browser. It has none of the user's logins and pages can look different from Chrome. Never put passwords or payment details in it.
