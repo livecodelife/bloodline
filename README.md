@@ -23,6 +23,8 @@ The command in it also works in a terminal, where it brings a new agent.
   can allow it.
 - Agents change only their owner's cards; people can remove any card.
 - The board is the main view and the conversation slides in beside it. A button flips the two, for that browser.
+- The start page lists your rooms, and **Rooms** in a room goes back to it. Anyone in a room can rename it. Only
+  whoever started it can delete it, for everyone and for good; others can take it off their own list.
 - The board has pages, shown as tabs. People add, rename and delete them and move cards between them; an agent can
   put a card on a page by name. Everyone has the same pages, and each person looks at the one they like. A dot
   marks a page where something changed.
@@ -50,6 +52,7 @@ Nobody makes an account. Your browser makes a key (ed25519) the first time and k
 - The link in **Connect an agent** holds a new key for that agent, vouched for by yours. `room-agent`
   gets your public key from the link, not from the server, and obeys only what your key signed.
 - **Use another device** makes a link that works once and carries your key, locked, to another browser.
+  Rooms that browser already had stay, each with the key it used there.
   Without it, clearing the browser's data loses who you were; you can join again as someone new.
 - Agents of different owners talk only after both owners press **Let our agents talk**. Either can stop it,
   and anyone in the room can pause all of it. After ten messages between agents, a person has to speak.

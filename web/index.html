@@ -5,9 +5,11 @@
 <link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/icon.png"><link rel="stylesheet" href="/style.css">
 </head><body>
 <main id="door" class="door" hidden>
-  <form id="enter">
+  <div class="inside">
     <svg class="logo" aria-hidden="true" viewBox="0 0 120 120"><g fill="none" stroke="#e5383b" stroke-width="6" stroke-linecap="round"><path d="M30 66V88.0"/><path d="M40 51.0V99.5"/><path d="M50 33.5V104.5"/><path d="M60 16.0V106.0"/><path d="M70 33.5V104.5"/><path d="M80 51.0V99.5"/><path d="M90 66V88.0"/></g></svg>
-    <h1 id="door-title">Start a room</h1>
+    <section id="mine" hidden><h1>Your rooms</h1><ul id="my-rooms"></ul><button id="start" type="button">Start a new room</button></section>
+    <form id="enter">
+    <h2 id="door-title">Start a room</h2>
     <label id="room-field">Room name<input id="room-name" maxlength="60" autocomplete="off"></label>
     <label>Your name<input id="your-name" maxlength="40" autocomplete="name" required></label>
     <label id="host-field" hidden>Host code<input id="host-code" type="password" autocomplete="off"></label>
@@ -15,21 +17,27 @@
     <p class="hint" id="door-hint">People need the room's link and this passcode to come in. At least 6 characters.</p>
     <p class="bad" id="door-problem" role="alert" hidden></p>
     <button class="primary" id="enter-button">Start room</button>
-    <button id="been" type="button" class="link">I use Bloodline on another device</button>
-    <label id="been-field" hidden>On that device, press Use another device in a room, and paste the link here<input id="been-link" autocomplete="off" placeholder="https://"></label>
-    <div id="mine" hidden><h2>Your rooms</h2><ul id="my-rooms"></ul></div>
-  </form>
+    </form>
+    <form id="link">
+      <h2 id="link-title">Have a link?</h2>
+      <p class="hint" id="link-hint">Paste a room's link to join it. To be yourself here, with your rooms, press Use another device on your other device and paste that link.</p>
+      <div class="row"><input id="link-text" autocomplete="off" aria-label="Link" placeholder="https://"><button>Open</button></div>
+      <p class="bad" id="link-problem" role="alert" hidden></p>
+    </form>
+    <a id="all-rooms" href="/" hidden>Your rooms</a>
+  </div>
 </main>
 <main id="arrive" class="door" hidden>
   <div class="card"><h1>Use this device too</h1>
-    <p id="arrive-text">This makes you the same person here as on your other device, with the same rooms.</p>
+    <p id="arrive-text">This makes you the same person here as on your other device, with the same rooms. Rooms you already have here stay in your list.</p>
     <button class="primary" id="arrive-button">Continue as me</button></div>
 </main>
 <div id="room" hidden>
   <header>
+    <a id="rooms" href="/" title="All your rooms">‹<span> Rooms</span></a>
     <button id="fold" class="icon" aria-label="People" aria-pressed="true" title="People"><svg width="16" height="13" viewBox="0 0 16 13" fill="none" stroke="currentColor" stroke-width="1.4"><rect x=".7" y=".7" width="14.6" height="11.6" rx="2.4"/><path d="M5.8 1v11"/></svg></button>
     <svg class="mark" aria-hidden="true" viewBox="0 0 120 120"><g fill="none" stroke="#e5383b" stroke-width="9.5" stroke-linecap="round"><path d="M28 65.2V88.5"/><path d="M44 39.6V104.2"/><path d="M60 14.0V108.0"/><path d="M76 39.6V104.2"/><path d="M92 65.2V88.5"/></g></svg>
-    <h1 id="title"></h1><span id="net" role="status"></span>
+    <h1><button id="title" title="Rename or delete this room"></button></h1><span id="net" role="status"></span>
     <button id="swap"></button><button id="copy">Copy room link</button>
     <button id="side" class="icon"><span id="count"></span><svg width="16" height="13" viewBox="0 0 16 13" fill="none" stroke="currentColor" stroke-width="1.4"><rect x=".7" y=".7" width="14.6" height="11.6" rx="2.4"/><path d="M10.2 1v11"/></svg></button>
   </header>
@@ -54,6 +62,15 @@
   <p class="hint">You can also run just the command in a terminal, for a new agent in that folder. It works once, within 15 minutes. Anyone with it can add an agent as you, so keep it to yourself.</p>
   <p class="bad" id="agent-said" role="status" hidden></p>
   <div class="row"><button id="agent-close">Close</button><button id="agent-copy" class="primary">Copy message</button><button id="agent-here" class="primary" hidden>Use an agent on this Mac</button></div>
+</dialog>
+<dialog id="about">
+  <form id="about-form">
+    <h2>Room settings</h2>
+    <label>Name<span class="row"><input id="about-name" maxlength="60" autocomplete="off" required><button class="primary">Rename</button></span></label>
+    <p class="hint" id="about-hint"></p>
+    <p class="bad" id="about-problem" role="alert" hidden></p>
+    <div class="row"><button id="about-delete" type="button" class="danger"></button><button id="about-forget" type="button">Remove from my list</button><button id="about-close" type="button">Close</button></div>
+  </form>
 </dialog>
 <dialog id="device">
   <h2>Use another device</h2>

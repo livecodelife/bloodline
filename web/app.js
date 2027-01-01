@@ -18,34 +18,100 @@ async function api(path, body) {
 const act = async (kind, target, text) => api('act', await identity.act(ROOM, kind, target, text))
 
 // ---- the door ----
-async function knock(name, passcode, room) {
+async function knock(name, passcode, title, id = ROOM) {
   const at = identity.now()
-  const body = { room: room || '', name, passcode, host: ROOM ? '' : $('host-code').value, pub: identity.pub, at, sig: await identity.sign(identity.canon(ROOM || '', 'join', '', at, '', name)) }
-  const r = await (await api(ROOM ? `rooms/${ROOM}/join` : 'rooms', body)).json()
-  identity.keepRoom(r.room, r.name, r.token)
+  const body = { room: title || '', name, passcode, host: id ? '' : $('host-code').value, pub: identity.pub, at, sig: await identity.sign(identity.canon(id || '', 'join', '', at, '', name)) }
+  const r = await (await api(id ? `rooms/${id}/join` : 'rooms', body)).json()
+  identity.keepRoom(r.room, { name: r.name, token: r.token, started: r.started })
   return r
 }
+function tell(where, problem) { $(where).hidden = !problem; $(where).textContent = problem || '' }
 function door(problem) {
   $('room').hidden = true; $('door').hidden = false
+  const mine = ROOM ? [] : Object.entries(identity.rooms()), home = mine.length > 0
+  document.title = 'Bloodline'
   $('door-title').textContent = ROOM ? 'Join the room' : 'Start a room'
   $('enter-button').textContent = ROOM ? 'Join' : 'Start room'
   $('room-field').hidden = !!ROOM
   $('room-name').required = !ROOM
   if (!ROOM) fetch('/api/time').then(r => r.json()).then(t => { $('host-field').hidden = !t.host_code; $('host-code').required = t.host_code }).catch(() => {})
   $('door-hint').hidden = !!ROOM
-  $('door-problem').hidden = !problem
-  $('door-problem').textContent = problem || ''
-  $('been').hidden = !$('been-field').hidden
-  const mine = ROOM ? [] : Object.entries(identity.rooms())
-  $('mine').hidden = !mine.length
-  $('my-rooms').replaceChildren(...mine.map(([id, m]) => { const li = document.createElement('li'), a = document.createElement('a'); a.href = '/r/' + id; a.textContent = m.name; li.append(a); return li }))
-  $(ROOM ? 'your-name' : 'room-name').focus()
+  tell('door-problem', problem)
+  $('link-title').textContent = ROOM ? 'Already in this room on another device?' : 'Have a link?'
+  if (ROOM) $('link-hint').textContent = 'There, press Use another device, and paste the link it gives you here. You come in as yourself, without the passcode.'
+  $('all-rooms').hidden = !ROOM || !Object.keys(identity.rooms()).length
+  $('mine').hidden = !home; $('start').hidden = false; $('enter').hidden = home && !problem
+  $('my-rooms').replaceChildren(...mine.map(([id, m]) => {
+    const li = document.createElement('li'), a = document.createElement('a'), b = document.createElement('button')
+    a.href = '/r/' + id; a.textContent = m.name; b.textContent = 'Edit'; b.setAttribute('aria-label', `Edit ${m.name}`); b.onclick = () => settings(id)
+    li.append(a, b); return li
+  }))
+  if (!home) $(ROOM ? 'your-name' : 'room-name').focus()
 }
-$('been').onclick = () => { $('been').hidden = true; $('been-field').hidden = false; $('been-link').focus() }
-$('been-link').oninput = () => {
-  const [, code] = $('been-link').value.trim().match(/\/move(#[0-9a-f]{32}\.[0-9a-f]{64})$/) || []
-  if (code) location.assign('/move' + code)
+function gone(why) {                                // the room was deleted
+  for (const d of document.querySelectorAll('dialog[open]')) d.close()
+  identity.forget(ROOM); door(); $('enter').hidden = $('link').hidden = true
+  $('mine').hidden = false; $('mine').querySelector('h1').textContent = why; $('start').hidden = true
+  $('all-rooms').hidden = false; $('all-rooms').textContent = 'Go to your rooms'
 }
+$('start').onclick = () => { $('start').hidden = true; $('enter').hidden = false; $('room-name').focus() }
+/** Any link Bloodline gives out, or what is wrong with this one. */
+function readLink(text) {
+  let u
+  try { u = new URL(/^https?:/i.test(text) ? text : 'https://' + text) } catch { return { why: 'That is not a link. It should start with https://' } }
+  const room = (u.pathname.match(/^\/r\/([0-9a-f]{12})\/?$/) || [])[1]
+  if (!room && u.pathname !== '/move') return { why: u.host === location.host ? 'That link is not complete. Copy it again.' : 'That is not a Bloodline link.' }
+  if (u.host !== location.host) return { why: `That link is for another server, ${u.host}. Open it in a browser instead.` }
+  if (!room) return /^#[0-9a-f]{32}\.[0-9a-f]{64}$/.test(u.hash) ? { go: '/move' + u.hash } : { why: 'That link is not complete. Copy it again on your other device.' }
+  if (u.hash.length > 1) return { why: "That link is for bringing an agent into a room. To come in yourself, use the one from Copy room link." }
+  if (room === ROOM) return { why: "That is the link of this room, so you are in the right place. Join above with a name and the passcode, or press Use another device on your other device and paste the link from there." }
+  return { go: '/r/' + room }
+}
+$('link').onsubmit = e => {
+  e.preventDefault()
+  const text = $('link-text').value.trim(), { go, why } = text ? readLink(text) : { why: 'Paste a link first.' }
+  tell('link-problem', why); if (go) location.assign(go)
+}
+$('link-text').oninput = () => tell('link-problem')
+$('link-text').onpaste = () => setTimeout(() => $('link').requestSubmit())
+
+// ---- a room's name, and the end of it ----
+let about = ''
+async function within(id, path, body) {              // ask for something in a room that may not be the open one
+  const was = token
+  try {
+    await identity.use(id)
+    token = identity.rooms()[id]?.token || (await knock('', '', '', id)).token
+    try { return await api(path, body) } catch (e) {
+      if (e.status !== 401) throw e
+      token = (await knock('', '', '', id)).token
+      return await api(path, body)
+    }
+  } finally { token = id === ROOM ? token : was; await identity.use(ROOM) }
+}
+function settings(id) {
+  const r = identity.rooms()[id]; about = id
+  $('about-name').value = r.name; tell('about-problem')
+  $('about-delete').hidden = r.started === false; $('about-delete').textContent = 'Delete room'; $('about-delete').classList.remove('sure')
+  $('about-hint').textContent = r.started === false ? 'Only whoever started the room can delete it. Removing it from your list leaves it as it is for everyone.' : 'Deleting removes the room for everyone, with its conversation and board. It cannot be undone. Removing it from your list leaves it as it is.'
+  $('about').showModal()
+}
+const left = () => { $('about').close(); if (ROOM) location.assign('/'); else door() }
+$('title').onclick = () => settings(ROOM)
+$('about-close').onclick = () => $('about').close()
+$('about-forget').onclick = () => { identity.forget(about); left() }
+$('about-form').onsubmit = async e => {
+  e.preventDefault(); const name = $('about-name').value.trim()
+  try { await within(about, 'room/rename', { name }); identity.keepRoom(about, { name }); $('about').close(); if (ROOM) await people(); else door() } catch (err) { lost(err) }
+}
+$('about-delete').onclick = async () => {
+  const b = $('about-delete')
+  if (!b.classList.contains('sure')) { b.classList.add('sure'); b.textContent = 'Delete for everyone?'; return }
+  b.disabled = true
+  try { await within(about, 'room/delete', {}); identity.forget(about); left() } catch (err) { lost(err) } finally { b.disabled = false }
+}
+function lost(e) { if (e.status === 410) { identity.forget(about); left() } else tell('about-problem', e.message) }
+
 $('enter').onsubmit = async e => {
   e.preventDefault()
   $('enter-button').disabled = true
@@ -54,7 +120,7 @@ $('enter').onsubmit = async e => {
     if (!ROOM) return location.assign('/r/' + r.room)
     token = r.token
     enter()
-  } catch (err) { door(err.message) } finally { $('enter-button').disabled = false }
+  } catch (err) { if (err.status === 410) return gone('This room is gone'); door(err.status === 409 && /name/.test(err.message) ? err.message + ' If that is you, use the link from your other device, below.' : err.message) } finally { $('enter-button').disabled = false }
 }
 
 // ---- the transcript ----
@@ -76,6 +142,7 @@ async function people() {
   const r = await (await api('room')).json()
   me = r.me; voice.available = r.voice; members = new Map(r.members.map(m => [m.id, m])); agreements = r.agreements; paused = r.paused
   $('title').textContent = document.title = r.name
+  const kept = identity.rooms()[ROOM]; if (kept && (kept.name !== r.name || kept.started !== r.started)) identity.keepRoom(ROOM, { name: r.name, started: r.started })
   const rows = []
   for (const p of r.members) if (!p.agent) {
     rows.push(row(p, p.id === me ? 'You' : stranger(p)))
@@ -338,7 +405,6 @@ function arrive() {
   const fail = m => { $('arrive-text').textContent = m; $('arrive-button').hidden = true }
   $('arrive').hidden = false
   if (!/^[0-9a-f]{32}$/.test(id) || !/^[0-9a-f]{64}$/.test(key || '')) return fail('That link is not complete. Copy it again on your other device.')
-  if (Object.keys(identity.rooms()).length) $('arrive-text').textContent = 'This browser already has its own identity and rooms. They will be replaced by the ones from your other device.'
   $('arrive-button').onclick = async () => {
     try { await identity.unpack((await (await api('move/' + id)).json()).data, key); location.replace('/') } catch (e) { fail(e.message || 'That did not work.') }
   }
@@ -347,9 +413,9 @@ function arrive() {
 function enter() { $('door').hidden = true; $('room').hidden = false; if (innerWidth <= 700) $('fold').click(); arrange(view.lead === 'talk' ? { open: false } : {}); $('text').focus(); follow() }
 async function begin() {
   if (token) return enter()
-  if (ROOM) try { token = (await knock('', '')).token; return enter() } catch (e) { if (e.status !== 403) return door(e.message) }
+  if (ROOM) try { token = (await knock('', '')).token; return enter() } catch (e) { if (e.status === 410) return gone('This room is gone'); if (e.status !== 403) return door(e.message) }
   door()
 }
 voice.init()
 if (location.pathname === '/move') arrive()
-else identity.start().then(begin, e => { door(e.message); $('enter-button').disabled = true })
+else identity.start(ROOM).then(begin, e => { door(e.message); $('enter-button').disabled = true })

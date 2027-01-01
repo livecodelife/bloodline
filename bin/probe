@@ -99,6 +99,11 @@ async function main() {
     ok('a name is used once, and one page stays', (await turn({ what: 'add', page: 'looks' })).code === 409 && (await turn({ what: 'remove', page: 'Looks' })).code === 204 && (await turn({ what: 'remove', page: 'Board' })).code === 409 && (await pages()).cards.length === 0)
     const room = (await tool(nova, 'read_room')).content[0].text; ok('agents can read the room', room.includes('Sam: what is left?') && !room.includes('rm x'))
     const again = await agent(sam, 'Atlas'); ok('an agent coming back keeps its place', again.id === atlas.id && (await go('/api/room', undefined, atlas.token)).code === 401)
+    // The room's name, and deleting it
+    ok('anyone in it can rename the room', (await go('/api/room/rename', { name: 'Better plans' }, ana.token)).code === 204 && (await go('/api/room', undefined, sam.token)).name === 'Better plans' && (await go('/api/room/rename', { name: '  ' }, ana.token)).code === 400)
+    ok('agents and people who did not start it cannot delete it', (await go('/api/room/delete', {}, atlas.token)).code !== 204 && (await go('/api/room/delete', {}, nova.token)).code === 403 && (await go('/api/room/delete', {}, ana.token)).code === 403 && (await go('/api/room', undefined, sam.token)).started === true)
+    const other = await start(eve, 'another one'); ok('whoever started it can, and nothing is left', (await go('/api/room/delete', {}, other.token)).code === 204 && !fs.existsSync(path.join(dir, other.room)) && (await go('/api/room', undefined, other.token)).code === 401 && (await go('/api/room', undefined, sam.token)).code === 200)
+    const t0 = Date.now(); ok('a deleted room says so', (await go(`/api/rooms/${other.room}/join`, { room: '', name: '', passcode: '', pub: eve.pub, at: t0, sig: await eve.sign(canon(other.room, 'join', '', t0, '', '')) })).code === 410)
     // Another device
     const box = await go('/api/move', { data: 'aabbcc' }, sam.token); ok('a move can be picked up once', (await go('/api/move/' + box.id)).data === 'aabbcc' && (await go('/api/move/' + box.id)).code === 404)
     const all = fs.readdirSync(dir, { recursive: true }).map(f => path.join(dir, f)).filter(f => fs.statSync(f).isFile()).map(f => fs.readFileSync(f, 'utf8')).join()

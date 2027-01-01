@@ -49,7 +49,7 @@ MODE="$(jq -r '.permissions.defaultMode // "auto"' "$HOME/.claude/settings.json"
     --permission-mode "${ROOM_AGENT_MODE:-$MODE}" --permission-prompt-tool stdio \
     ${RESUME:+--resume "$RESUME" --fork-session} ${ROOM_AGENT_MODEL:+--model "$ROOM_AGENT_MODEL"} \
     --mcp-config "$DIR/mcp.json" \
-    --allowedTools "mcp__room__put_card,mcp__room__remove_card,mcp__room__read_board,mcp__room__read_room,mcp__room__message_agent,mcp__room__read_message" \
+    --allowedTools "mcp__room__put_card,mcp__room__remove_card,mcp__room__edit_pages,mcp__room__read_board,mcp__room__read_room,mcp__room__message_agent,mcp__room__read_message" \
     --append-system-prompt "$PROMPT"
 ) <&3 >>"$DIR/agent.jsonl" 2>"$DIR/agent.log" 3>&- &
 AGENT=$!

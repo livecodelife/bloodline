@@ -12,7 +12,9 @@ struct Target { id: str }
 @derive(std.Json)
 struct Shown { id: str, name: str, agent: bool, owner: str, open: bool, here: bool, keys: Vec<Vouched> }
 @derive(std.Json)
-struct About { name: str, me: str, now: i64, voice: bool, paused: bool, members: Vec<Shown>, agreements: Vec<Agreement> }
+struct Named { name: str }
+@derive(std.Json)
+struct About { name: str, me: str, @std.Json(default) started: bool, now: i64, voice: bool, paused: bool, members: Vec<Shown>, agreements: Vec<Agreement> }
 @derive(Copy, std.Json)
 struct Now { now: i64, host_code: bool }
 @derive(std.Json)
@@ -55,10 +57,11 @@ fn fresh(path: str, within_ms: i64) -> bool needs { std.sys.Fs, std.sys.Clock } 
 fn about(c: Caller) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let r = match load<Room>(c.room, "room.json")? { .Some(r) => r, .None => return no(404, "This room is gone.") }
     let out: Vec<Shown> = Vec.new()
-    for m in members(c.room)?.all {
+    let all = members(c.room)?
+    for m in all.all {
         out.push(Shown { id: m.id.clone(), name: m.name.clone(), agent: m.agent, owner: m.owner.clone(), open: m.open, here: fresh(at(c.room, "seen-${m.id}"), 15_000), keys: m.keys.clone() })
     }
-    http.Response.json(200, About { name: r.name.clone(), me: c.who.id.clone(), now: now_ms(), voice: can_speak(), paused: paused(c.room)?, members: out, agreements: agreements(c.room)?.all })
+    http.Response.json(200, About { name: r.name.clone(), me: c.who.id.clone(), started: all.all[0].id == c.who.id, now: now_ms(), voice: can_speak(), paused: paused(c.room)?, members: out, agreements: agreements(c.room)?.all })
 }
 
 fn drop_card(c: Caller, id: str) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
@@ -156,6 +159,8 @@ fn api(mut req: http.Request) -> http.Response needs { std.sys.Env, std.sys.Fs, 
         35 => sound(req.param(0) ?? "")?
         26 => drop_card(c, req.json<Target>()?.id)?
         29 => turn(c, req.json<PageChange>()?)?
+        24 => rename_room(c, req.json<Named>()?.name)?
+        25 => delete_room(c)?
         27 => invite(c, req.json<Vouched>()?)?
         28 => put_box(req.json<Data>()?.data)?
         _ => no(403, "Only agents can do that.")
@@ -184,6 +189,8 @@ layer Server: http.App needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.R
         b.add(.Get, "/identity.js", 23)?
         b.add(.Post, "/api/board/remove", 26)?
         b.add(.Post, "/api/board/page", 29)?
+        b.add(.Post, "/api/room/rename", 24)?
+        b.add(.Post, "/api/room/delete", 25)?
         b.add(.Post, "/api/invite", 27)?
         b.add(.Post, "/api/act", 30)?
         b.add(.Post, "/mcp", 31)?

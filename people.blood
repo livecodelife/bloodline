@@ -6,7 +6,7 @@ namespace rooms
 @derive(std.Json)
 struct Join { room: str, name: str, passcode: str, pub: str, at: i64, sig: str, host: str = "" }
 @derive(std.Json)
-struct Entered { room: str, name: str, id: str, token: str }
+struct Entered { room: str, name: str, id: str, token: str, started: bool }
 /// An agent's public key and its owner's signature over it. The secret half is only in the owner's link.
 @derive(std.Json)
 struct Vouched { pub: str, cert: str }
@@ -31,7 +31,7 @@ priv fn admit(room: str, move all: Members, i: u64) -> Entered needs { std.sys.E
     // Each device has its own; the oldest gives way.
     if !all.all[i].agent { for t in all.all[i].tokens { if kept.len() < MOST_DEVICES { kept.push(t.clone()) } } }
     all.all[i].tokens = move kept
-    let out = Entered { room: room.clone(), name: "", id: all.all[i].id.clone(), token: "${room}.${all.all[i].id}.${key}" }
+    let out = Entered { room: room.clone(), name: "", id: all.all[i].id.clone(), token: "${room}.${all.all[i].id}.${key}", started: i == 0 }
     save(room, "people.json", all)?
     move out
 }
@@ -72,7 +72,7 @@ priv fn add_person(room: str, title: str, move all: Members, name: str, key: str
 fn join(room: str, b: Join) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
     let wrong_room = "That room or passcode is not right."
     if !id_ok(room) { return no(403, wrong_room) }
-    let r = match load<Room>(room, "room.json")? { .Some(r) => r, .None => return no(403, wrong_room) }
+    let r = match load<Room>(room, "room.json")? { .Some(r) => r, .None => return no(410, "There is no such room. It may have been deleted.") }
     if !in_time(b.at, now_ms()) { return no(400, CLOCK) }
     if !signed_by(b.pub, canon(room, "join", "", b.at, "", b.name), b.sig) { return no(403, "Your browser's signature did not check out.") }
     let all = members(room)?
@@ -98,6 +98,27 @@ fn join(room: str, b: Join) -> http.Response needs { std.sys.Env, std.sys.Fs, st
     if taken(all, name) { return no(409, "Someone here already has that name. Pick another.") }
     if all.all.len() >= MOST_PEOPLE { return no(409, "This room is full.") }
     add_person(room, r.name, move all, name, b.pub)?
+}
+
+/// Anyone in the room can give it another name.
+fn rename_room(c: Caller, name: str) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let r = match load<Room>(c.room, "room.json")? { .Some(r) => r, .None => return no(410, "This room is gone.") }
+    let new = tidy(name, 60)
+    if new.is_empty() { return no(400, "The room needs a name, not too long.") }
+    if new == r.name { return http.Response.no_content() }
+    r.name = new.clone()
+    save(c.room, "room.json", r)?
+    record(c.room, event("note", c.who, "${c.who.name} renamed the room to ${new}"))?
+    http.Response.no_content()
+}
+
+/// Whoever started the room can delete it, with everything in it, for everyone.
+fn delete_room(c: Caller) -> http.Response needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let all = members(c.room)?
+    if all.all[0].id != c.who.id { return no(403, "Only ${all.all[0].name}, who started this room, can delete it.") }
+    if !id_ok(c.room) { return no(400, "That is not a room.") }
+    std.sys.Fs.remove_tree(std.path.join(root(), c.room))?
+    http.Response.no_content()
 }
 
 /// An owner made a key for an agent and vouches for it. The next connector to hold that key gets in, once.
