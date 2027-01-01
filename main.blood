@@ -66,6 +66,7 @@ fn drop_card(c: Caller, id: str) -> http.Response needs { std.sys.Env, std.sys.F
     let now = board(c.room)?
     for k in move now.cards { if !id.is_empty() && k.id != id { left.cards.push(move k) } }
     save(c.room, "board.json", left)?
+    sweep(c.room, left)
     record(c.room, event("board", c.who, ""))?
     http.Response.no_content()
 }
@@ -91,6 +92,13 @@ fn company(c: Caller, all: Members) -> bool needs { std.sys.Env, std.sys.Fs, std
     false
 }
 
+/// This server's own address, as the caller reached it.
+fn origin_of(req: http.Request) -> str {
+    let host = req.header("host") ?? ""
+    for b in std.bytes.of_str(host) { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '.' || b == ':' || b == '-') { return "" } }
+    if host.starts_with("127.0.0.1:") || host.starts_with("localhost:") { "http://${host}" } else { "https://${host}" }
+}
+
 fn after_of(query: str) -> u64 {
     if !query.starts_with("after=") { return 0 }
     std.num.parse_u64(query.replace("after=", "")) ?? 0
@@ -102,6 +110,7 @@ fn api(mut req: http.Request) -> http.Response needs { std.sys.Env, std.sys.Fs, 
         10 => { let b = req.json<Join>()?; return start_room(b, tidy(b.room, 60))? }
         11 => return join(req.param(0) ?? "", req.json<Join>()?)?,
         12 => return connect(req.json<Connect>()?)?,
+        19 => return take_picture(req.param(0) ?? "", req.param(1) ?? "", req.body_bytes())?,
         13 => return take_box(req.param(0) ?? "")?,
         _ => {}
     }
@@ -114,12 +123,13 @@ fn api(mut req: http.Request) -> http.Response needs { std.sys.Env, std.sys.Fs, 
             return http.Response.text(200, p.lines.clone()).with_header("X-Next", "${p.next}").with_header("Cache-Control", "no-store")
         }
         30 => return act(c, req.json<Act>()?)?,
+        18 => return show_picture(c, req.param(0) ?? "")?,
         22 => return http.Response.json(200, board(c.room)?).with_header("Cache-Control", "no-store"),
         _ => {}
     }
     if c.who.agent {
         return match req.route_id {
-            31 => mcp(c, req.body_bytes())?,
+            31 => mcp(c, origin_of(req), req.body_bytes())?,
             _ => no(403, "Agents cannot do that."),
         }
     }
@@ -168,6 +178,8 @@ layer Server: http.App needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.R
         b.add(.Get, "/join.sh", 14)?
         b.add(.Get, "/get/{file}", 15)?
         b.add(.Get, "/icon.svg", 16)?
+        b.add(.Get, "/api/picture/{id}", 18)?
+        b.add(.Put, "/put/{room}/{code}", 19)?
         b.add(.Get, "/icon.png", 17)?
     }
 
@@ -205,7 +217,7 @@ pub fn main() -> u8 {
                 // Only this computer can connect, unless a proxy on another one needs to.
                 let addr: u32 = if std.sys.Env.var("ROOMS_LISTEN") == .Some("all") { 0 } else { http.LOOPBACK }
                 provide { Server } {
-                    http.serve_with(port.to_u16(), http.ServeOptions { addr: addr, config: http.Config { max_body: 2_400_000 } }, { _ => .Continue }) catch {
+                    http.serve_with(port.to_u16(), http.ServeOptions { addr: addr, config: http.Config { max_body: 6_100_000 } }, { _ => .Continue }) catch {
                         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Could not start on port ${port}. Is it already in use?"); return 1 },
                         http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. } | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. } | http.RouteConflict.BacktrackLimitExceeded { .. } => { std.sys.Stdio.eprintln("The server has two routes that clash."); return 1 },
                     }

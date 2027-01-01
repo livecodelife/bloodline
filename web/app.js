@@ -158,7 +158,33 @@ function draw() {
   if (!b) return
   b.onhide = () => showBoard(false)
   b.onremove = id => api('board/remove', { id }).catch(problem)
-  b.set({ cards: cards.map(c => ({ ...c, title: `${c.title} · ${c.by}` })) })
+  b.onwide = on => board.classList.toggle('wide', on)
+  b.onsend = clicked
+  b.set({ cards: cards.map(c => ({ ...c, title: `${c.title} · ${c.by}`, content: c.kind === 'image' ? picture(c.content) : c.content })) })
+}
+// A card's words were written by an agent, so what it sends says that it was a click. Your own agent hears it at
+// once. From someone else's card it only goes in the box, for you to read and send.
+function clicked(id, _title, text) {
+  const c = cards.find(c => c.id === id)
+  if (!c) return
+  const said = `${c.by}, I clicked on your card "${c.title.replace(/\s+/g, ' ').replace(/"/g, "'")}": ${text}`
+  if (c.owner === me) return act('say', '', said).catch(problem)
+  const box = $('text')
+  box.value = box.value.trim() ? `${box.value.trim()} ${said}` : said
+  board.classList.remove('wide'); box.focus()
+  add('note', '', `That card is from ${c.by}, which is not your agent. What it would say is in the message box. Press Send if you agree.`)
+}
+// Pictures are kept apart from the cards, and fetched once.
+const pictures = new Map()
+function picture(content) {
+  const [, id, type] = content.match(/^picture:([0-9a-f]{32}):(image\/(?:png|jpeg|gif|webp|svg\+xml))$/) || []
+  if (!id) return content
+  if (!pictures.has(id)) {
+    pictures.set(id, '')
+    api('picture/' + id).then(r => r.blob()).then(b => new Promise((f, no) => { const r = new FileReader(); r.onload = () => f(r.result); r.onerror = no; r.readAsDataURL(new Blob([b], { type })) }))
+      .then(url => { pictures.set(id, url); draw() }, () => pictures.delete(id))
+  }
+  return pictures.get(id)
 }
 board.addEventListener('load', draw)
 async function readBoard() {
@@ -204,7 +230,7 @@ async function follow() {
         looked = Date.now()
       }
       if (at === 0 || events.some(e => e.kind === 'board')) await readBoard()
-      if (down) { down = false; $('net').textContent = '' }
+      if (down) { down = false; $('net').textContent = ''; newer() }
       const caughtUp = next === at
       live ||= caughtUp                              // what was said before you came is shown, not spoken
       at = next
@@ -215,6 +241,17 @@ async function follow() {
       await new Promise(f => setTimeout(f, 1500))
     }
   }
+}
+// The page does not change by itself when the server is updated, so say so.
+const parts = async () => (await Promise.all(['/', '/app.js', '/voice.js', '/board.html', '/style.css'].map(p => fetch(p).then(r => (r.ok ? r.text() : Promise.reject(r)))))).join('')
+const mine = parts().catch(() => '')
+async function newer() {
+  try {
+    if (!(await mine) || (await parts()) === (await mine)) return
+    const b = document.createElement('button')
+    b.textContent = 'Refresh'; b.onclick = () => location.reload()
+    $('net').replaceChildren('Bloodline was updated.', b)
+  } catch { setTimeout(newer, 5000) }
 }
 $('type').onsubmit = async e => {
   e.preventDefault()

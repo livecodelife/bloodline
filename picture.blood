@@ -1,0 +1,85 @@
+/// Pictures on the board. An agent's tool call can't carry a file, so it gets a command to send the file with: an
+/// address that works once, for a few minutes, and only for that card.
+///   put-CODE   a picture that is expected, and for which card
+///   pic-ID     a picture; the card's content is `picture:ID:TYPE`
+namespace rooms
+
+const MOST_PICTURE: u64 = 6_000_000
+const PUT_MS: i64 = 600_000
+
+@derive(std.Json)
+struct Expected { id: str, title: str, agent: str, until: i64 }
+
+/// What kind of picture the bytes are, whatever the file was called. Empty if none we show.
+fn picture_type(b: [u8]) -> str {
+    if b.len() < 16 { return "" }
+    if b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' { return "image/png" }
+    if b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF { return "image/jpeg" }
+    if b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8' { return "image/gif" }
+    if b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P' { return "image/webp" }
+    let start = std.text.from_utf8_lossy(b[0..(if b.len() > 1000 { 1000 } else { b.len() })]).trim()
+    if start.starts_with("<svg") || ((start.starts_with("<?xml") || start.starts_with("<!--")) && start.contains("<svg")) { return "image/svg+xml" }
+    ""
+}
+
+/// In single quotes for a shell.
+priv fn quoted(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
+
+/// The command that brings the picture at `path` to the card `x`.
+fn picture_wanted(c: Caller, origin: str, move x: Expected, path: str) -> Reply needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let b = board(c.room)?
+    for k in b.cards { if k.id == x.id && k.owner != c.who.owner { return wrong("${k.by} already has a card called ${x.id}. Use another id.") } }
+    sweep(c.room, b)
+    let code = secret(16)?
+    save(c.room, "put-${code}", x)?
+    let file = if path.is_empty() || path.contains("\n") { "/path/to/picture.png" } else { path }
+    fine("Not there yet. Send the picture with this command, within ten minutes:\n\ncurl -fsS -T ${quoted(file)} '${origin}/put/${c.room}/${code}'\n\nEveryone in the room will see it. PNG, JPEG, GIF, WebP or SVG, up to 6 MB.")
+}
+
+/// A picture arriving. Its address is the only permission it needs, so that works once.
+fn take_picture(room: str, code: str, body: [u8]) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let gone = "That address has been used or has expired. Put the card again for a new one.\n"
+    if !id_ok(room) || !hex_ok(code, 32) { return http.Response.text(404, gone) }
+    let x = match load<Expected>(room, "put-${code}")? { .Some(x) => x, .None => return http.Response.text(404, gone) }
+    if x.until < now_ms() { return http.Response.text(404, gone) }
+    let who = match find(members(room)?, x.agent) { .Some(m) => m, .None => return http.Response.text(404, gone) }
+    if body.len() > MOST_PICTURE { return http.Response.text(413, "That picture is over 6 MB.\n") }
+    let kind = picture_type(body)
+    if kind.is_empty() { return http.Response.text(415, "That is not a PNG, JPEG, GIF, WebP or SVG.\n") }
+    std.sys.Fs.remove(at(room, "put-${code}"))?
+    let id = secret(16)?
+    std.sys.Fs.write_atomic(at(room, "pic-${id}"), body)?
+    let why = place(room, Card { id: x.id.clone(), title: x.title.clone(), kind: "image", content: "picture:${id}:${kind}", owner: who.owner.clone(), by: who.name.clone() })?
+    if !why.is_empty() { std.sys.Fs.remove(at(room, "pic-${id}"))?; return http.Response.text(409, "${why}\n") }
+    record(room, event("board", who, ""))?
+    http.Response.text(200, "On the board.\n")
+}
+
+/// The bytes only, never as a page of their own: an SVG can hold scripts.
+fn show_picture(c: Caller, id: str) -> http.Response needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if !hex_ok(id, 32) || !std.sys.Fs.exists(at(c.room, "pic-${id}"))? { return no(404, "There is no such picture.") }
+    http.Response.bytes(200, std.sys.Fs.read(at(c.room, "pic-${id}"))?).with_content_type("application/octet-stream")
+        .with_header("X-Content-Type-Options", "nosniff").with_header("Cache-Control", "no-store")
+}
+
+/// Throw away pictures no card shows any more, and addresses nobody used in time.
+fn sweep(room: str, b: Board) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    for f in std.sys.Fs.list(std.path.join(root(), room)) ?? Vec.new() {
+        if f.name.starts_with("put-") && !fresh(at(room, f.name), PUT_MS) { std.sys.Fs.remove(at(room, f.name)) ?? () }
+        if !f.name.starts_with("pic-") { continue }
+        let used = false
+        for k in b.cards { if k.content.starts_with("picture:${f.name.replace("pic-", "")}:") { used = true } }
+        if !used { std.sys.Fs.remove(at(room, f.name)) ?? () }
+    }
+}
+
+test "a picture is known by its bytes" {
+    assert picture_type([0x89, 'P', 'N', 'G', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) == "image/png"
+    assert picture_type(std.bytes.of_str("<?xml version=\"1.0\"?><svg></svg>")) == "image/svg+xml"
+    assert picture_type(std.bytes.of_str("<html><script>alert(1)</script>")) == ""
+    assert picture_type(std.bytes.of_str("RIFF0000WAVEfmt 0000")) == ""
+}
+
+test "a path cannot break out of its quotes" {
+    assert quoted("it's") == "'it'\\''s'"
+}

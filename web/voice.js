@@ -16,7 +16,7 @@ const voice = (() => {
     if (!on || muted) return
     let e = 0
     for (const s of b) e += s * s
-    const rms = Math.sqrt(e / b.length)
+    const rms = yours = Math.sqrt(e / b.length)
     openFor++
     if (!ready) {                                   // a headset sends pure silence until its microphone is on
       if (rms < 0.00001 && openFor < 120) return
@@ -32,7 +32,7 @@ const voice = (() => {
       loud = now ? loud + 1 : Math.max(0, loud - 1)
       if (loud >= (speaking ? 12 : 6)) {
         hearing = true; said = pre; pre = []; voiced = loud; quiet = 0; loud = 0
-        cutIn(); show()
+        cutIn(); show(); move()
       } else { rest++; turn() }
       return
     }
@@ -84,18 +84,22 @@ const voice = (() => {
   }
 
   // ---- speaking ----
-  // The logo moves with the agent's voice: the middle bar follows it, and the others follow a moment later.
-  const bars = [...document.querySelectorAll('#mark path')].map(el => { const [, x, a, b] = el.getAttribute('d').match(/M(\S+) (\S+)V(\S+)/).map(Number); return { el, x, full: el.getAttribute('d'), mid: (a + b) / 2, half: (b - a) / 2 } })
-  const still = matchMedia('(prefers-reduced-motion: reduce)'), heard = new Float32Array(512)
-  let ear, wave = [1, 1, 1, 1, 1, 1, 1], moving = false
+  // The logo moves with whoever is talking: the middle bar follows the voice, and the others a moment later.
+  const marks = [...document.querySelectorAll('.mark')]
+  const bars = marks.flatMap(m => [...m.querySelectorAll('path')].map((el, i) => { const full = el.getAttribute('d'), [, x, a, b] = full.match(/M(\S+) (\S+)V(\S+)/).map(Number); return { el, x, full, far: Math.abs(i - 2) * 3, mid: (a + b) / 2, half: (b - a) / 2 } }))
+  const heard = new Float32Array(512)
+  let ear, yours = 0, wave = [1, 1, 1, 1, 1, 1, 1], moving = false
   function sway() {
-    if (ear) ear.getFloatTimeDomainData(heard)
-    const to = playing ? 0.25 + Math.min(Math.sqrt(heard.reduce((s, x) => s + x * x, 0) / heard.length) * 6, 0.85) : 1
+    let level = yours
+    if (playing && !hearing) { ear.getFloatTimeDomainData(heard); level = Math.sqrt(heard.reduce((s, x) => s + x * x, 0) / heard.length) }
+    const talking = hearing || playing, to = talking ? 0.25 + Math.min(level * 6, 0.85) : 1
     wave = [wave[0] + (to - wave[0]) * 0.35, ...wave.slice(0, 6)]
-    moving = !!playing || wave.some(w => Math.abs(w - 1) > 0.01)
-    bars.forEach((b, i) => { const h = b.half * wave[Math.abs(i - 2) * 3]; b.el.setAttribute('d', moving ? `M${b.x} ${b.mid - h}V${b.mid + h}` : b.full) })
+    moving = !!talking || wave.some(w => Math.abs(w - 1) > 0.01)
+    for (const m of marks) m.classList.toggle('you', hearing)
+    for (const b of bars) { const h = b.half * wave[b.far]; b.el.setAttribute('d', moving ? `M${b.x} ${b.mid - h}V${b.mid + h}` : b.full) }
     if (moving) requestAnimationFrame(sway)
   }
+  function move() { if (!moving) { moving = true; sway() } }
   let playing = null, line = [], pumping = false, era = 0
   const hushed = new Set()
   const sayable = t => {
@@ -129,7 +133,7 @@ const voice = (() => {
       await new Promise(done => {
         playing = ctx.createBufferSource(); playing.buffer = buf; if (!ear) { ear = ctx.createAnalyser(); ear.fftSize = 512; ear.connect(ctx.destination) }
         playing.connect(ear); playing.onended = done; playing.start(); show()
-        if (!moving && !still.matches) { moving = true; sway() }
+        move()
       })
       playing = null; voice.spoken++; show()
     }

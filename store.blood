@@ -5,6 +5,7 @@
 ///   agreements.json, pause.json   whose agents may talk to whose, and whether they may at all
 ///   events.jsonl   everything that happened, oldest first
 ///   board.json     the cards
+///   pic-*, put-*   pictures on cards, and ones on their way (see picture.blood)
 /// One server process owns the folder and answers one request at a time, so nothing is locked.
 namespace rooms
 

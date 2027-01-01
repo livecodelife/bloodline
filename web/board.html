@@ -1,7 +1,8 @@
 <!doctype html>
 <!-- The board: cards an agent puts beside the call. The same page is meant for the Mac window and a web
      app. Whoever hosts it calls `board.set({cards: [{id, title, kind, content}]})` and listens for
-     `board.onremove(id)` and `board.onhide()`. Cards are untrusted: each runs in its own sandboxed frame with no network. -->
+     `board.onremove(id)`, `board.onhide()`, `board.onwide(on)` when a card fills the window, and
+     `board.onsend(id, title, text)` when you click something in a card that talks to its agent. Cards are untrusted: each runs in its own sandboxed frame with no network. -->
 <html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; frame-src 'none'; form-action 'none'; base-uri 'none'">
 <style>
@@ -15,6 +16,9 @@
   .card { background:var(--card); border:1px solid var(--line); border-radius:12px; margin-bottom:12px; overflow:hidden }
   .card h2 { display:flex; justify-content:space-between; align-items:center; margin:0; padding:8px 8px 0 14px; font-size:13px; font-weight:600 }
   iframe { display:block; width:100%; height:40px; border:0 }
+  .card.wide { position:fixed; inset:0; z-index:1; margin:0; border:0; border-radius:0; display:flex; flex-direction:column; background:var(--bg) }
+  .card.wide h2 { padding:10px 12px 10px 18px; font-size:15px; border-bottom:1px solid var(--line) } .card.wide iframe { flex:1; height:auto !important }
+  .card h2 > span:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1 } .card h2 button { flex:none } .told { color:#6fcf97; font-weight:400; padding:0 6px }
   #empty { color:var(--muted); padding:24px 8px; text-align:center }
 </style></head><body>
 <header><span>Board</span><span><button id="clear" hidden>Clear all</button><button id="hide" aria-label="Hide board" title="Hide board"><svg width="16" height="13" viewBox="0 0 16 13" fill="none" stroke="currentColor" stroke-width="1.4" style="vertical-align:-2px"><rect x=".7" y=".7" width="14.6" height="11.6" rx="2.4"/><path d="M10.2 1v11"/></svg></button></span></header>
@@ -25,10 +29,15 @@
   const STYLE = `:root{color-scheme:dark}*{box-sizing:border-box}html,body{margin:0;background:transparent;color:#f2f2f3;font:14px/1.5 -apple-system,system-ui,sans-serif}
     body{padding:10px 14px 14px;overflow-wrap:anywhere}h1,h2,h3{line-height:1.25;margin:.6em 0 .35em;font-size:1.05em}h1{font-size:1.25em}p,ul,ol,pre,table,blockquote{margin:.5em 0}ul,ol{padding-left:1.3em}
     a{color:#8fb0f0}code{font:12px ui-monospace,monospace;background:#232327;padding:1px 4px;border-radius:4px}pre{background:#232327;padding:10px;border-radius:8px;overflow-x:auto}pre code{padding:0;background:none}
-    table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid #2b2b2f;padding:5px 8px 5px 0;text-align:left}th{color:#9b9ba1;font-weight:600}blockquote{border-left:3px solid #3a3a40;padding-left:10px;color:#b9b9bf}img,svg,canvas{max-width:100%}`
-  // Tells the page how tall the card is. An error in a card shows up in the card.
+    table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid #2b2b2f;padding:5px 8px 5px 0;text-align:left}th{color:#9b9ba1;font-weight:600}blockquote{border-left:3px solid #3a3a40;padding-left:10px;color:#b9b9bf}img,svg,canvas{max-width:100%}button{font:inherit;font-size:13px;color:#f2f2f3;background:#2b2b30;border:1px solid #3a3a40;border-radius:8px;padding:6px 12px;cursor:pointer}button:hover{background:#36363c}
+    .picture{display:block;margin:0 auto;border-radius:8px}@media(min-width:700px){body{font-size:16px;padding:28px max(28px,calc((100% - 1000px)/2))}body.pic{padding:16px;height:100vh;display:grid;place-items:center}.picture{max-height:calc(100vh - 32px)}}`
+  // Tells the page how tall the card is. An error in a card shows up in the card. `board.send(text)`, or a click on
+  // anything with data-send, tells the agent; the page lets that through only for a real click in this card.
   const SIZER = `addEventListener('error',e=>{const p=document.createElement('p');p.style.color='#f0806a';p.textContent=e.message;document.body.append(p)});
-    addEventListener('DOMContentLoaded',()=>{const tell=()=>parent.postMessage({height:Math.ceil(document.body.getBoundingClientRect().height)},'*');new ResizeObserver(tell).observe(document.body);tell()})`
+    addEventListener('DOMContentLoaded',()=>{const tell=()=>parent.postMessage({height:Math.ceil(document.body.getBoundingClientRect().height)},'*');new ResizeObserver(tell).observe(document.body);tell()});
+    window.board={send:t=>parent.postMessage({send:String(t)},'*')};
+    addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('[data-send]');if(b)board.send(b.dataset.send||b.textContent)});
+    addEventListener('keydown',e=>{if(e.key==='Escape')parent.postMessage({escape:1},'*')})`
 
   const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))
   const inline = s => {
@@ -73,27 +82,41 @@
   const frame = c => {
     const body = c.kind === 'markdown' ? markdown(c.content)
       : c.kind === 'javascript' ? `<div id="root"></div><script>const root=document.getElementById('root');\n{\n${c.content.replace(/<\/(script)/gi, '<\\/$1')}\n}\n<\/script>`
+      : c.kind === 'image' ? (/^data:image\/(png|jpeg|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(c.content) ? `<img class="picture" alt="${esc(c.title)}" src="${c.content}"><script>document.body.className='pic'<\/script>` : '<p>Getting the picture…</p>')
       : c.content
     return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${POLICY}"><style>${STYLE}</style><script>${SIZER}<\/script><body>${body}`
   }
 
   const shown = new Map(), box = document.getElementById('cards')
+  const WIDE = '<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" style="vertical-align:-1px"><path d="M8 1h4v4M12 1 7.8 5.2M5 12H1V8M1 12l4.2-4.2"/></svg>'
+  const NARROW = '<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" style="vertical-align:-1px"><path d="M12 5H8V1M8 5l4-4M1 8h4v4M5 8l-4 4"/></svg>'
+  let wide = null, last = 0
+  function widen(id) {
+    if (wide === id) return
+    wide = id
+    for (const [k, s] of shown) { const on = k === id, t = on ? 'Back to the board' : 'Fill the window'; s.el.classList.toggle('wide', on); s.w.innerHTML = on ? NARROW : WIDE; s.w.title = t; s.w.setAttribute('aria-label', t) }
+    board.onwide(id !== null)
+  }
+  const post = m => window.webkit?.messageHandlers?.board?.postMessage(m)
   const board = window.board = {
-    onremove: id => window.webkit?.messageHandlers?.board?.postMessage(id),
-    onhide: () => window.webkit?.messageHandlers?.board?.postMessage(null),
+    onwide: on => post({wide: on}),
+    onsend: (id, title, text) => post({send: `I clicked on the card "${title}": ${text}`}),
+    onremove: id => post(id),
+    onhide: () => post(null),
     set({cards}) {
       const want = new Set(cards.map(c => c.id))
-      for (const [id, s] of shown) if (!want.has(id)) { s.el.remove(); shown.delete(id) }
+      for (const [id, s] of shown) if (!want.has(id)) { if (wide === id) widen(null); s.el.remove(); shown.delete(id) }
       cards.forEach((c, i) => {
         let s = shown.get(c.id); const now = JSON.stringify([c.kind, c.content])
         if (!s) {
           const el = document.createElement('section'); el.className = 'card'
-          const h = document.createElement('h2'), name = document.createElement('span'), x = document.createElement('button'), f = document.createElement('iframe')
+          const h = document.createElement('h2'), name = document.createElement('span'), w = document.createElement('button'), x = document.createElement('button'), f = document.createElement('iframe')
+          w.innerHTML = WIDE; w.className = 'widen'; w.title = 'Fill the window'; w.setAttribute('aria-label', w.title); w.onclick = () => widen(wide === c.id ? null : c.id)
           x.textContent = '×'; x.onclick = () => board.onremove(c.id)
           f.setAttribute('sandbox', 'allow-scripts')
-          h.append(name, x); el.append(h, f); s = {el, name, x, f}; shown.set(c.id, s)
+          h.append(name, w, x); el.append(h, f); s = {el, name, w, x, f, h}; shown.set(c.id, s)
         }
-        s.name.textContent = c.title; s.x.setAttribute('aria-label', `Remove ${c.title}`); s.f.title = c.title
+        s.card = c; s.name.textContent = c.title; s.x.setAttribute('aria-label', `Remove ${c.title}`); s.f.title = c.title
         if (box.children[i] !== s.el) box.insertBefore(s.el, box.children[i] || null)
         if (s.now !== now) { s.now = now; s.f.srcdoc = frame(c) }     // cards that did not change keep running
       })
@@ -104,7 +127,25 @@
   document.getElementById('hide').onclick = () => board.onhide()
   document.getElementById('clear').onclick = () => board.onremove('')
   addEventListener('message', e => {
-    for (const s of shown.values()) if (s.f.contentWindow === e.source && e.data?.height > 0) s.f.style.height = Math.min(e.data.height, 2000) + 'px'
+    for (const s of shown.values()) {
+      if (s.f.contentWindow !== e.source) continue
+      if (e.data?.height > 0) s.f.style.height = Math.min(e.data.height, 2000) + 'px'
+      if (e.data?.escape) widen(null)
+      if (typeof e.data?.send === 'string') sent(s, e.data.send)
+    }
   })
+  addEventListener('keydown', e => { if (e.key === 'Escape') widen(null) })
+  // A card may ask to send at any moment. It only counts just after you clicked, and in that card: a click on the
+  // board itself takes the focus away from whichever card had it.
+  addEventListener('pointerdown', () => document.activeElement?.blur(), true)
+  function sent(s, text) {
+    text = text.replace(/\s+/g, ' ').trim().slice(0, 500)
+    const yours = navigator.userActivation?.isActive && document.hasFocus() && document.activeElement === s.f
+    if (!text || !yours || Date.now() - last < 700) return
+    last = Date.now()
+    board.onsend(s.card.id, s.card.title.replace(/\s+/g, ' ').replace(/"/g, "'"), text)
+    s.h.querySelector('.told')?.remove()
+    const told = document.createElement('span'); told.className = 'told'; told.textContent = 'Sent'; s.w.before(told); setTimeout(() => told.remove(), 1800)
+  }
 })()
 </script></body></html>
