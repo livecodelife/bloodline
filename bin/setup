@@ -83,7 +83,10 @@ say "Service"
 PORT="${ROOMS_PORT:-8000}" DATA="${ROOMS_DIR:-$HOME/.local/share/bloodline}"
 umask 077
 mkdir -p "$DATA"
-sudo tee /etc/systemd/system/bloodline.service >/dev/null <<U
+UNIT=/etc/systemd/system/bloodline.service
+# Without a new one, the code for starting rooms stays as it was. ROOMS_HOST_CODE= takes it away.
+CODE="${ROOMS_HOST_CODE-$(sudo sed -n 's/.*"ROOMS_HOST_CODE=\([^"]*\)".*/\1/p' "$UNIT" 2>/dev/null || true)}"
+sudo tee "$UNIT" >/dev/null <<U
 [Unit]
 Description=Bloodline
 After=network-online.target
@@ -91,7 +94,7 @@ Wants=network-online.target
 [Service]
 User=$(id -un)
 ExecStart="$HERE/bin/rooms"
-Environment=ROOMS_PORT=$PORT ROOMS_LISTEN=$LISTEN "ROOMS_HOST_CODE=${ROOMS_HOST_CODE:-}" "ROOMS_DIR=$DATA" "ROOMS_VOICE=$VOICE" "ROOMS_HEX=$HOME/.local/bin/hex"
+Environment=ROOMS_PORT=$PORT ROOMS_LISTEN=$LISTEN "ROOMS_HOST_CODE=$CODE" "ROOMS_DIR=$DATA" "ROOMS_VOICE=$VOICE" "ROOMS_HEX=$HOME/.local/bin/hex"
 Restart=always
 RestartSec=2
 NoNewPrivileges=yes
