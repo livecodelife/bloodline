@@ -167,6 +167,8 @@ layer Server: http.App needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.R
         b.add(.Get, "/mic.js", 7)?
         b.add(.Get, "/join.sh", 14)?
         b.add(.Get, "/get/{file}", 15)?
+        b.add(.Get, "/icon.svg", 16)?
+        b.add(.Get, "/icon.png", 17)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -178,6 +180,8 @@ layer Server: http.App needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.R
             6 => return page("voice.js", "text/javascript; charset=utf-8", PAGE),
             14 => return page("join.sh", "text/x-shellscript; charset=utf-8", PAGE),
             15 => return download(req.param(0) ?? ""),
+            16 => return page("icon.svg", "image/svg+xml", PAGE),
+            17 => return page("icon.png", "image/png", PAGE),
             7 => return page("mic.js", "text/javascript; charset=utf-8", PAGE),
             3 => return page("style.css", "text/css; charset=utf-8", PAGE),
             // The board's page carries its own, stricter policy.

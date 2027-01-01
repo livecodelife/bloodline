@@ -84,6 +84,18 @@ const voice = (() => {
   }
 
   // ---- speaking ----
+  // The logo moves with the agent's voice: the middle bar follows it, and the others follow a moment later.
+  const bars = [...document.querySelectorAll('#mark path')].map(el => { const [, x, a, b] = el.getAttribute('d').match(/M(\S+) (\S+)V(\S+)/).map(Number); return { el, x, full: el.getAttribute('d'), mid: (a + b) / 2, half: (b - a) / 2 } })
+  const still = matchMedia('(prefers-reduced-motion: reduce)'), heard = new Float32Array(512)
+  let ear, wave = [1, 1, 1, 1, 1, 1, 1], moving = false
+  function sway() {
+    if (ear) ear.getFloatTimeDomainData(heard)
+    const to = playing ? 0.25 + Math.min(Math.sqrt(heard.reduce((s, x) => s + x * x, 0) / heard.length) * 6, 0.85) : 1
+    wave = [wave[0] + (to - wave[0]) * 0.35, ...wave.slice(0, 6)]
+    moving = !!playing || wave.some(w => Math.abs(w - 1) > 0.01)
+    bars.forEach((b, i) => { const h = b.half * wave[Math.abs(i - 2) * 3]; b.el.setAttribute('d', moving ? `M${b.x} ${b.mid - h}V${b.mid + h}` : b.full) })
+    if (moving) requestAnimationFrame(sway)
+  }
   let playing = null, line = [], pumping = false, era = 0
   const hushed = new Set()
   const sayable = t => {
@@ -115,7 +127,9 @@ const voice = (() => {
       const mine = era, buf = await line.shift()
       if (!buf || mine !== era || !ctx) continue
       await new Promise(done => {
-        playing = ctx.createBufferSource(); playing.buffer = buf; playing.connect(ctx.destination); playing.onended = done; playing.start(); show()
+        playing = ctx.createBufferSource(); playing.buffer = buf; if (!ear) { ear = ctx.createAnalyser(); ear.fftSize = 512; ear.connect(ctx.destination) }
+        playing.connect(ear); playing.onended = done; playing.start(); show()
+        if (!moving && !still.matches) { moving = true; sway() }
       })
       playing = null; voice.spoken++; show()
     }

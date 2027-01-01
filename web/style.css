@@ -14,6 +14,7 @@ input { font:inherit; color:var(--text); background:var(--panel); border:1px sol
 #enter { width:min(360px, 100%); display:grid; gap:14px } #enter h1 { font-size:24px; margin-bottom:4px } #enter label { display:grid; gap:5px; color:var(--muted); font-size:13px }
 #room { height:100%; display:grid; grid-template:auto minmax(0,1fr) / auto minmax(0,1fr) auto }
 #room > header { grid-column:1/-1; display:flex; align-items:center; gap:10px; padding:8px 12px; border-bottom:1px solid var(--line) }
+.logo { width:84px; height:84px; margin-left:-20px } #mark { width:30px; height:30px; flex:none }
 #title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap } #net { color:var(--ask); font-size:13px; margin-right:auto } #count:empty { display:none }
 #people { width:230px; border-right:1px solid var(--line); padding:14px; overflow-y:auto } #people > button { width:100%; margin-bottom:8px }
 #list li.agree { margin:-4px 0 4px 17px; display:block } #list li.agree::before { display:none } #list li.agree button { font-size:12px; padding:3px 9px } #list li.agree small { display:block; margin-bottom:4px }

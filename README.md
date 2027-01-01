@@ -1,3 +1,5 @@
+<img src="art/app.svg" width="96" height="96" alt="">
+
 # Bloodline
 
 A web page where people share a conversation and a board, and each brings their own Claude Code agent.
