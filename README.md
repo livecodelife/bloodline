@@ -86,3 +86,7 @@ Two processors and 8 GB are enough for a few people talking. To update: `git pul
 - `say-as.tsv` beside the rooms fixes names the voice gets wrong: the name, a tab, and how to say it.
 
 For work on the code: `bin/build` tests, lints and builds; `bin/probe` tests a server from the outside.
+
+## License
+
+MIT, see `LICENSE`.
