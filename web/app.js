@@ -3,10 +3,15 @@ const $ = id => document.getElementById(id)
 const ROOM = (location.pathname.match(/^\/r\/([0-9a-f]{12})$/) || [])[1]
 let token = ROOM && identity.rooms()[ROOM]?.token
 
+// Only the kind of device, so that others can see where you are reading. An iPad calls itself a Mac, but has a touch screen.
+const device = window.webkit?.messageHandlers?.bloodline ? 'mac'
+  : /iPad|Tablet|Android(?!.*Mobile)/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1) ? 'tablet'
+  : /iPhone|iPod|Mobile/.test(navigator.userAgent) ? 'phone' : 'computer'
+
 async function api(path, body) {
   const r = await fetch('/api/' + path, {
     method: body === undefined ? 'GET' : 'POST',
-    headers: token ? { Authorization: 'Bearer ' + token } : {},
+    headers: token ? { Authorization: 'Bearer ' + token, 'X-Device': device } : {},
     body: body === undefined || body instanceof Blob ? body : JSON.stringify(body),
   })
   if (r.ok) return r
@@ -157,7 +162,7 @@ async function people() {
   const kept = identity.rooms()[ROOM]; if (kept && (kept.name !== r.name || kept.started !== r.started)) identity.keepRoom(ROOM, { name: r.name, started: r.started })
   const rows = []
   for (const p of r.members) if (!p.agent) {
-    rows.push(row(p, p.id === me ? 'You' : stranger(p)))
+    rows.push(row(p, [p.id === me ? 'You' : stranger(p), placed(p)].filter(Boolean).join(' · ')))
     if (p.id !== me) rows.push(agreeing(p))
     for (const a of r.members) if (a.agent && !a.gone && a.owner === p.id && (a.here || p.id === me)) rows.push(row(a, !a.here ? 'Not connected' : a.open ? 'Answers everyone' : p.id === me ? 'Your agent' : `Answers ${p.name}`))
   }
@@ -176,6 +181,8 @@ function stranger(p) {
   if (known[pubOf(p)]) return 'You know them'
   return Object.values(known).some(n => n.toLowerCase() === p.name.toLowerCase()) ? `Not the ${p.name} you know` : ''
 }
+const DEVICE = { computer: 'computer', mac: 'Mac app', phone: 'phone', tablet: 'tablet' }
+function placed(p) { const on = (p.here && p.on || []).map(d => DEVICE[d]).filter(Boolean).join(', '); return on && on[0].toUpperCase() + on.slice(1) }
 const says = (from, to) => agreements.some(a => a.from === from.id && a.target === pubOf(to))
 function agreeing(p) {
   const li = document.createElement('li'), b = document.createElement('button'), s = document.createElement('small'), mine = members.get(me)

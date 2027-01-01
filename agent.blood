@@ -470,8 +470,8 @@ test "what was missed is passed on as information, one line each" {
 test "another agent reaches ours only with our owner's signed agreement" {
     let l = test_link()
     let room = "0123456789ab"
-    let nova = Shown { id: "a2", name: "Nova", agent: true, owner: "p2", open: false, here: true, keys: [Vouched { pub: public_of(BOT), cert: sign(ANA, vouch(room, public_of(BOT))) }], gone: false }
-    let ana = Shown { id: "p2", name: "Ana", agent: false, owner: "p2", open: false, here: true, keys: [Vouched { pub: public_of(ANA), cert: "" }], gone: false }
+    let nova = Shown { id: "a2", name: "Nova", agent: true, owner: "p2", open: false, here: true, keys: [Vouched { pub: public_of(BOT), cert: sign(ANA, vouch(room, public_of(BOT))) }], gone: false, on: Vec.new() }
+    let ana = Shown { id: "p2", name: "Ana", agent: false, owner: "p2", open: false, here: true, keys: [Vouched { pub: public_of(ANA), cert: "" }], gone: false, on: Vec.new() }
     let a = About { name: "", me: "a1", started: false, now: 0, voice: false, paused: false, members: [move nova, move ana], agreements: Vec.new() }
     let e = test_event(BOT, "a2", "tell", 1_000, "a1", "hello")
     assert !may_reach(e, l, a, 2_000)
@@ -490,4 +490,11 @@ test "the room hears words, and the owner sees requests" {
     let ask = for_room("{\"type\":\"control_request\",\"request_id\":\"r9\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"rm x\"}}}")
     assert ask.len() == 1 && ask[0].target == "r9/Bash" && ask[0].text == "rm x"
     assert for_room("not json").len() == 0
+}
+
+@derive(std.Json)
+struct OldShown { id: str, here: bool }
+test "a connector reads an answer with words it does not know yet" {
+    let m = std.json.decode<OldShown>("{\"id\":\"p1\",\"here\":true,\"on\":[\"phone\"]}") catch { std.json.Bad { .. } => OldShown { id: "", here: false } }
+    assert m.id == "p1" && m.here
 }

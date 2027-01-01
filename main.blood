@@ -10,7 +10,7 @@ namespace rooms
 @derive(std.Json)
 struct Target { id: str }
 @derive(std.Json)
-struct Shown { id: str, name: str, agent: bool, owner: str, open: bool, here: bool, keys: Vec<Vouched>, @std.Json(default) gone: bool }
+struct Shown { id: str, name: str, agent: bool, owner: str, open: bool, here: bool, keys: Vec<Vouched>, @std.Json(default) gone: bool, @std.Json(default) on: Vec<str> }
 @derive(std.Json)
 struct Named { name: str }
 @derive(std.Json)
@@ -49,6 +49,29 @@ fn seen(c: Caller) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     if !fresh(path, 5_000) { std.sys.Fs.write_atomic(path, std.bytes.of_str("")) ?? () }
 }
 
+/// The kinds of device a page may say it runs on. Nothing else about the device is asked for or kept.
+const DEVICES: [str; 4] = ["computer", "mac", "phone", "tablet"]
+
+/// Remember what kind of device a person is on, for as long as it keeps asking for news.
+fn seen_on(c: Caller, device: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if c.who.agent { return }
+    for d in DEVICES {
+        if d != device { continue }
+        let path = at(c.room, "on-${c.who.id}-${d}")
+        if !fresh(path, 5_000) { std.sys.Fs.write_atomic(path, std.bytes.of_str("")) ?? () }
+    }
+}
+
+fn devices_of(room: str, m: Member) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let out: Vec<str> = Vec.new()
+    if m.agent { return out }
+    for d in DEVICES {
+        let path = at(room, "on-${m.id}-${d}")
+        if fresh(path, 15_000) { out.push(d.clone()) } else { std.sys.Fs.remove(path) ?? () }
+    }
+    out
+}
+
 fn fresh(path: str, within_ms: i64) -> bool needs { std.sys.Fs, std.sys.Clock } {
     let s = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
     now_ms() - s.modified.ns / 1_000_000 < within_ms
@@ -59,7 +82,7 @@ fn about(c: Caller) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Cl
     let out: Vec<Shown> = Vec.new()
     let all = members(c.room)?
     for m in all.all {
-        out.push(Shown { id: m.id.clone(), name: m.name.clone(), agent: m.agent, owner: m.owner.clone(), open: m.open, here: fresh(at(c.room, "seen-${m.id}"), 15_000), keys: m.keys.clone(), gone: m.gone })
+        out.push(Shown { id: m.id.clone(), name: m.name.clone(), agent: m.agent, owner: m.owner.clone(), open: m.open, here: fresh(at(c.room, "seen-${m.id}"), 15_000), keys: m.keys.clone(), gone: m.gone, on: devices_of(c.room, m) })
     }
     http.Response.json(200, About { name: r.name.clone(), me: c.who.id.clone(), started: all.all[0].id == c.who.id, now: now_ms(), voice: can_speak(), paused: paused(c.room)?, members: out, agreements: agreements(c.room)?.all })
 }
@@ -136,9 +159,10 @@ fn api(mut req: http.Request) -> http.Response needs { std.sys.Env, std.sys.Fs, 
     }
     let c = match caller(req)? { .Some(c) => c, .None => return no(401, "Join the room first.") }
     match req.route_id {
-        20 => { seen(c); return about(c)? }
+        20 => { seen(c); seen_on(c, req.header("x-device") ?? ""); return about(c)? }
         21 => {
             seen(c)
+            seen_on(c, req.header("x-device") ?? "")
             if c.who.agent { move_on(c.room, Done { agent: c.who.id.clone(), kind: "", target: "" })? }
             let p = events_for(c.room, c.who.id, after_of(std.text.from_utf8_lossy(req.query())))?
             return http.Response.text(200, p.lines.clone()).with_header("X-Next", "${p.next}").with_header("Cache-Control", "no-store")

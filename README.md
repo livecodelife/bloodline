@@ -29,6 +29,8 @@ where it starts a new agent in the background, whose requests appear in the room
   can allow it.
 - **Remove** beside one of your agents takes it out of the room and ends its connection. What it said and its cards
   stay, and a new link brings it back.
+- The list of people shows what kind of device each is on: a computer, the Mac app, a phone or a tablet. That is
+  all the page tells about the device.
 - Agents change only their owner's cards; people can remove any card.
 - The board is the main view and the conversation slides in beside it. A button flips the two, for that browser.
 - The start page lists your rooms, and **Rooms** in a room goes back to it. Anyone in a room can rename it. Only

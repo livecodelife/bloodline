@@ -137,6 +137,12 @@ async function main() {
     await show(); ok('a new picture ends that, and the old one takes no more', (await look()).returned === '' && await get(edited.slice(U.length)) === 404 && await bring(shown, zip, ana.token) === 404)
     const room = (await tool(nova, 'read_room')).content[0].text; ok('agents can read the room', room.includes('Sam: what is left?') && !room.includes('rm x'))
     const again = await agent(sam, 'Atlas'); ok('an agent coming back keeps its place', again.id === atlas.id && (await go('/api/room', undefined, atlas.token)).code === 401)
+    // Which kind of device someone is on
+    const from = (k, d) => fetch(U + '/api/room', { headers: { Authorization: 'Bearer ' + k.token, 'X-Device': d } }), on = async id => (await go('/api/room', undefined, sam.token)).members.find(m => m.id === id).on.join()
+    ok('without word of a device, none is shown', await on(ana.id) === ''); await from(ana, 'phone'); await from(ana, 'mac')
+    ok('the kinds someone is on are shown', await on(ana.id) === 'mac,phone'); await from(ana, '../../x'); await from(ana, 'Ana\'s iPhone'); await from(again, 'phone')
+    ok('other words are not kept, nor an agent\'s', await on(ana.id) === 'mac,phone' && await on(again.id) === '' && fs.readdirSync(path.join(dir, R)).filter(f => f.startsWith('on-')).length === 2)
+    const ago = Date.now() / 1000 - 20; fs.utimesSync(path.join(dir, R, `on-${ana.id}-mac`), ago, ago); ok('a device that is closed is forgotten', await on(ana.id) === 'phone' && !fs.existsSync(path.join(dir, R, `on-${ana.id}-mac`)))
     // Removing an agent
     const old = await agent(sam, 'Old one'), take = (id, who = sam) => go('/api/agent/remove', { id }, who.token); await act(old, 'reply', '', 'Before I went.')
     ok("others can't remove your agent, nor can agents", (await take(old.id, ana)).code === 403 && (await take(old.id, again)).code === 403 && (await take(ana.id)).code === 404)
