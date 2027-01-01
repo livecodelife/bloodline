@@ -14,7 +14,7 @@ cp web/* "$OUT/web/"
 cp voice/worker.py "$OUT/worker.py"
 # What join.sh fetches for people's agents. Connectors for other kinds of computer go in connectors/.
 mkdir -p "$OUT/web/get"
-cp bin/room-agent "$OUT/web/get/"
+cp bin/room bin/room-agent "$OUT/web/get/"
 cp connectors/rooms-* "$OUT/web/get/" 2>/dev/null || true
 case "$(uname -sm)" in "Darwin arm64") K=macos-arm64 ;; "Linux x86_64") K=linux-x86_64 ;; "Linux aarch64") K=linux-arm64 ;; *) K="" ;; esac
 [ -z "$K" ] || cp "$OUT/rooms" "$OUT/web/get/rooms-$K"

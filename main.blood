@@ -100,7 +100,7 @@ fn page(name: str, content_type: str, policy: str) -> http.Response needs { std.
 /// What `join.sh` fetches: the connector for each kind of computer.
 fn download(name: str) -> http.Response needs { std.sys.Env, std.sys.Fs } {
     match name {
-        "room-agent" | "rooms-macos-arm64" | "rooms-linux-x86_64" | "rooms-linux-arm64" => page("get/${name}", "application/octet-stream", PAGE)
+        "room" | "room-agent" | "rooms-macos-arm64" | "rooms-linux-x86_64" | "rooms-linux-arm64" => page("get/${name}", "application/octet-stream", PAGE)
         _ => http.Response.status(404)
     }
 }

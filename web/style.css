@@ -32,7 +32,7 @@ input { font:inherit; color:var(--text); background:var(--panel); border:1px sol
 #log b { display:block; font-size:13px; color:var(--muted); font-weight:600 } #log .agent b { color:#e9c9a8 } #log .act, #log .note { color:var(--muted); font-size:13px }
 #asks, #type, #voice { padding:0 max(18px, calc((100% - 720px) / 2)) } .ask { border:1px solid var(--ask); border-radius:10px; padding:12px; margin-bottom:10px } .ask p { margin:0 } .ask pre { max-height:160px }
 pre { background:var(--panel); border-radius:8px; padding:10px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:13px/1.45 ui-monospace, monospace }
-#voice { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding-bottom:10px } #voice button { font-size:13px; padding:5px 10px }
+#command { max-height:min(300px, 40vh) } #voice { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding-bottom:10px } #voice button { font-size:13px; padding:5px 10px }
 #voice-state { color:var(--muted); font-size:13px } #voice-state[data-state=hearing] { color:#f2e9dc } #voice-state[data-state=speaking] { color:#e9c9a8 }
 .row { display:flex; gap:8px; justify-content:flex-end } #type { display:flex; gap:8px; padding-bottom:16px }
 #type { position:relative } #tags { position:absolute; bottom:calc(100% - 8px); left:max(18px, calc((100% - 720px) / 2)); min-width:220px; max-width:calc(100% - 36px); max-height:240px; overflow-y:auto; margin:0; padding:5px; list-style:none; background:var(--panel); border:1px solid var(--line); border-radius:10px; box-shadow:0 10px 40px #0009; z-index:4 }

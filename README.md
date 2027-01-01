@@ -12,9 +12,11 @@ On a Mac with Apple silicon, or on Linux:
     bin/rooms        # then open http://127.0.0.1:4750
 
 Start a room with a name and passcode, and send people the link and the passcode. **Connect an agent**
-gives a message to paste into Claude Code on the computer the agent should work on. A copy of that session
-joins, through a small connector it fetches from the server (`web/join.sh`, kept in `~/.bloodline`).
-The command in it also works in a terminal, where it brings a new agent.
+gives a message to paste into a Claude Code session on the computer the agent should work on. That session joins
+as it is, with no copy: it follows the room with its Monitor tool, you see it work where you pasted, and it
+answers in the room through a small connector it fetches from the server (`web/join.sh`, `bin/room`, kept in
+`~/.bloodline`). Permission prompts appear in the session. The command in the message also works in a terminal,
+where it starts a new agent in the background, whose requests appear in the room.
 
 - Type `@` to pick who a message is for. Without a tag, you go on with the agent you were last talking with. If
   that was a person, or you have not talked with an agent yet and other people are there, no agent answers.
@@ -44,7 +46,7 @@ The command in it also works in a terminal, where it brings a new agent.
 | The board's pages | `pages.blood` |
 | Tags, and whose turn it is | `turns.blood` |
 | The agents' tools (MCP, at `/mcp`) | `mcp.blood` |
-| The part beside an agent | `agent.blood`, `bin/room-agent` |
+| The part beside an agent | `agent.blood`, `bin/room` (a session that joined itself), `bin/room-agent` (one in the background) |
 | Speech | `voice.blood`, `voice/worker.py`, `web/voice.js` |
 | The page | `web/`, and the board from `../bloodline/board/board.html` |
 

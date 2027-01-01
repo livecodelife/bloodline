@@ -29,7 +29,7 @@ async function main() {
     ok('a stale signature is refused', (await start(sam, 'open sesame', Date.now() - 9e5)).code === 400)
     ok('starting a room needs the host code', (await start(sam, 'open sesame', Date.now(), '')).code === 403 && (await start(sam, 'open sesame', Date.now(), 'nope')).code === 403)
     const get = async p => (await fetch(U + p)).status
-    ok('the connector can be fetched, and nothing else', await get('/join.sh') === 200 && await get('/get/room-agent') === 200 && await get('/get/people.json') === 404 && [400, 404].includes(await get('/get/..%2fapp.js')))
+    ok('the connector can be fetched, and nothing else', await get('/join.sh') === 200 && await get('/get/room-agent') === 200 && await get('/get/room') === 200 && await get('/get/people.json') === 404 && [400, 404].includes(await get('/get/..%2fapp.js')))
     const s = await start(sam, 'open sesame'), R = s.room; sam.token = s.token; sam.id = s.id; ok('a room is made', s.code === 200)
     const join = async (k, name, passcode, signer = k) => { const at = Date.now(); return go(`/api/rooms/${R}/join`, { room: '', name, passcode, pub: k.pub, at, sig: await signer.sign(canon(R, 'join', '', at, '', name)) }) }
     ok('the wrong passcode is refused', (await join(ana, 'Ana', 'nope nope')).code === 403)

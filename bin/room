@@ -1,0 +1,90 @@
+#!/bin/bash
+# How a Claude Code session takes part in a Bloodline room, as itself. join.sh installs it and says how to use it.
+#   room ID follow                 print what is for this session, one message a line, until it ends
+#   room ID say [--more] [TEXT]    say something in the room (or give the text on standard input)
+#   room ID done                   finished, with nothing to say
+#   room ID read N                 a message in full
+#   room ID tool NAME [JSON]       the room's other tools; the JSON may come on standard input
+#   room ID leave                  leave the room
+# The connector (agent.blood) does the talking and checks every signature. This passes lines between the two:
+# agent.in has what it hands over, and agent.jsonl what the session does.
+set -uo pipefail
+umask 077
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOMS="${ROOMS_BIN:-$HERE/rooms}"
+ID="${1:-}"; WHAT="${2:-}"
+DIR="$HERE/in/$ID"
+[[ "$ID" =~ ^[A-Za-z0-9]{6}$ ]] && [ -f "$DIR/link.json" ] || { sed -n '3,8s/^# *//p' "$0" >&2; [ -z "$ID" ] || echo "This session is not in a room as $ID. To come back, ask for a new link from Connect an agent." >&2; exit 2; }
+shift 2
+following() { [ -s "$DIR/pid" ] && kill -0 "$(cat "$DIR/pid")" 2>/dev/null; }
+did() { jq -nc "$@" >> "$DIR/agent.jsonl"; }
+warn() { following || echo "Nobody is following the room, so this goes out once you run: $0 $ID follow (with your Monitor tool)"; }
+
+show() {                                             # one handed-over message, on one line
+  local N FULL TEXT
+  case "$(jq -r .type <<<"$1")" in
+    user) ;;
+    control_request) echo "! $OWNER pressed Stop. Stop what you are doing for the room, then run: $0 $ID done"; return ;;
+    *) return ;;
+  esac
+  N=$(( $(cat "$DIR/count" 2>/dev/null || echo 0) + 1 )); echo "$N" > "$DIR/count"
+  FULL="$(jq -r '.message.content | if type == "string" then . else map(.text) | join("\n") end' <<<"$1")"
+  printf '%s\n' "$FULL" > "$DIR/$N.txt"
+  TEXT="$(jq -r '(.message.content | if type == "string" then [.] else map(.text) end) | map(gsub("[\\r\\n]+"; " ⏎ ")) | if length > 1 then .[1] + "   [" + .[0] + "]" else .[0] end' <<<"$1")"
+  if [ "${#TEXT}" -gt 1800 ]; then TEXT="${TEXT:0:1800} (cut short; all of it: $0 $ID read $N)"; fi
+  echo "[$N] $TEXT"
+  did '{type: "user", isReplay: true}'               # people see that it is working
+}
+
+case "$WHAT" in
+  follow)
+    { read -r OWNER; read -r ROOM; } < "$DIR/who"
+    if following; then kill "$(cat "$DIR/pid")"; sleep 1; fi
+    echo $$ > "$DIR/pid"
+    [ -p "$DIR/agent.in" ] || mkfifo "$DIR/agent.in"
+    exec 3<>"$DIR/agent.in"
+    "$ROOMS" bridge "$DIR" 3>&- 2>"$DIR/bridge.log" &
+    BRIDGE=$!
+    # If this is killed outright, the connector must not go on alone and take messages nobody reads.
+    ( while kill -0 $$ 2>/dev/null && kill -0 "$BRIDGE" 2>/dev/null; do sleep 1; done; kill "$BRIDGE" 2>/dev/null; echo '{"type":"gone"}' > "$DIR/agent.in" ) >/dev/null 2>&1 &
+    trap 'kill "$BRIDGE" 2>/dev/null; [ "$(cat "$DIR/pid" 2>/dev/null)" != $$ ] || rm -f "$DIR/pid"; exit 0' INT TERM HUP
+    echo "! live: following \"$ROOM\""
+    while IFS= read -r LINE <&3; do
+      [ "$LINE" != '{"type":"gone"}' ] || break
+      show "$LINE"
+    done &
+    READER=$!
+    wait "$BRIDGE"; CODE=$?
+    wait "$READER" 2>/dev/null
+    rm -f "$DIR/pid"
+    if [ "$CODE" = 0 ]; then echo "! You have left \"$ROOM\"."; rm -r "${DIR:?}"; exit 0; fi
+    echo "! Stopped following: $(tail -1 "$DIR/bridge.log"). If another session joined under this name, that is why, and there is nothing to do."
+    exit 1 ;;
+  say)
+    MORE=""; if [ "${1:-}" = --more ]; then MORE=1; shift; fi
+    if [ $# -gt 0 ]; then TEXT="$*"; else TEXT="$(cat)"; fi
+    [ -n "${TEXT//[[:space:]]/}" ] || { echo "Say something." >&2; exit 2; }
+    did --arg t "$TEXT" '{type: "assistant", message: {content: [{type: "text", text: $t}]}}'
+    [ -n "$MORE" ] || did '{type: "result"}'
+    warn ;;
+  done) did '{type: "result"}'; warn ;;
+  read) [[ "${1:-}" =~ ^[0-9]+$ ]] && cat "$DIR/$1.txt" ;;
+  tool)
+    NAME="${1:?Which tool?}"; ARGS="${2:-}"
+    if [ -z "$ARGS" ]; then if [ -t 0 ]; then ARGS="{}"; else ARGS="$(cat)"; fi; fi
+    [ -n "$ARGS" ] || ARGS="{}"
+    jq -e 'type == "object"' <<<"$ARGS" >/dev/null 2>&1 || { echo "The arguments have to be a JSON object." >&2; exit 2; }
+    # The token goes in through a file, so that it is not in the list of running programs.
+    jq -nc --arg n "$NAME" --slurpfile a <(printf '%s' "$ARGS") '{jsonrpc: "2.0", id: 1} + if $n == "list" then {method: "tools/list"} else {method: "tools/call", params: {name: $n, arguments: $a[0]}} end' > "$DIR/ask.json"
+    jq -r '.mcpServers.room | "url = \(.url | tojson)", "header = \("Authorization: " + .headers.Authorization | tojson)"' "$DIR/mcp.json" > "$DIR/curl"
+    OUT="$(curl -sS -m 60 -K "$DIR/curl" -H 'Content-Type: application/json' --data-binary @"$DIR/ask.json")" || exit 1
+    jq -r 'if .error then (.error.message? // .error) elif .result.tools then (.result.tools[] | "\(.name): \(.description)\n  \(.inputSchema.properties | tojson)") else .result.content[].text end' <<<"$OUT"
+    [ "$(jq -r '(.error != null) or (.result.isError == true)' <<<"$OUT")" = false ] || exit 1
+    # Messages between agents carry this agent's signature, which only the connector can make.
+    [ "$NAME" != message_agent ] || { did --argjson a "$ARGS" '{type: "assistant", message: {content: [{type: "tool_use", name: "mcp__room__message_agent", input: $a}]}}'; warn; } ;;
+  leave)
+    did '{type: "room_agent_gone"}'
+    if ! following; then "$ROOMS" bridge "$DIR" && rm -r "${DIR:?}"; fi
+    echo "Left the room." ;;
+  *) sed -n '3,8s/^# *//p' "$0" >&2; exit 2 ;;
+esac
