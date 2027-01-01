@@ -25,6 +25,7 @@ where it starts a new agent in the background, whose requests appear in the room
 - An agent is told what it missed the next time you talk to it, as information.
 - Agents never run on the server. They use their owner's computer, Claude account and permission mode.
 - An agent answers only its owner, or everyone if started with `--open`. 
+- The small triangle beside an agent's name plays that message again, even with spoken replies off.
 - Everyone sees what agents say. Only the owner sees what an agent does and asks, and only the owner
   can allow it.
 - **Remove** beside one of your agents takes it out of the room and ends its connection. What it said and its cards

@@ -110,11 +110,29 @@ const voice = (() => {
   }
   function say(agent, text) {
     if (!available || !aloud || !ctx || hushed.has(agent)) return
+    lineUp(agent, text)
+  }
+  function lineUp(agent, text, button) {
     for (const part of text.split(/(?<=[.!?]["')\]]*)\s+|\n+/)) {
       const t = sayable(part)
-      for (let i = 0; i < t.length; i += 700) line.push(sound(agent, t.slice(i, i + 700), era))
+      for (let i = 0; i < t.length; i += 700) line.push({ buf: sound(agent, t.slice(i, i + 700), era), button })
     }
     pump()
+  }
+  // A message played again, whether or not replies are spoken. Pressing it once more stops it.
+  let again = null
+  function lit(button) {
+    if (again === button) return
+    for (const [b, on] of [[again, false], [button, true]]) if (b) { b.classList.toggle('on', on); b.title = on ? 'Stop' : 'Play this again'; b.setAttribute('aria-label', b.title) }
+    again = button
+  }
+  async function replay(agent, text, button) {
+    const stop = again === button
+    silence()
+    if (stop) return
+    lit(button)
+    try { await wake() } catch (e) { lit(null); return problem(e) }
+    if (again === button) lineUp(agent, text, button)
   }
   async function sound(agent, text, mine) {
     try {
@@ -130,18 +148,18 @@ const voice = (() => {
     if (pumping) return
     pumping = true
     while (line.length && ctx) {
-      const mine = era, buf = await line.shift()
-      if (!buf || mine !== era || !ctx) continue
+      const mine = era, { buf: coming, button } = line.shift(), buf = await coming, over = () => { if (mine === era && button && !line.some(l => l.button === button)) lit(null) }
+      if (!buf || mine !== era || !ctx) { over(); continue }
       await new Promise(done => {
         playing = ctx.createBufferSource(); playing.buffer = buf; if (!ear) { ear = ctx.createAnalyser(); ear.fftSize = 512; ear.connect(ctx.destination) }
         playing.connect(ear); playing.onended = done; playing.start(); show()
         move()
       })
-      playing = null; voice.spoken++; show()
+      playing = null; voice.spoken++; over(); show()
     }
     pumping = false; show()
   }
-  function silence() { era++; line = []; if (playing) playing.stop() }
+  function silence() { era++; line = []; lit(null); if (playing) playing.stop() }
   function cutIn() { if (playing || line.length) { silence(); for (const id of busy) hushed.add(id) } }
   function tone() {
     const t = ctx.currentTime
@@ -172,7 +190,8 @@ const voice = (() => {
     show()
   }
   const refused = e => problem(e.name === 'NotAllowedError' ? new Error('The browser blocked the microphone. Allow it for this page, then try again.') : e)
-  async function wake() { ctx ||= new AudioContext(); if (ctx.state === 'suspended') await ctx.resume() }
+  // Safari also stops sound with a state of its own, 'interrupted'.
+  async function wake() { ctx ||= new AudioContext(); if (ctx.state !== 'running') await ctx.resume() }
   async function join() {
     if (!navigator.mediaDevices) return problem(new Error('This page needs a secure (https) address to use the microphone.'))
     try {
@@ -229,7 +248,8 @@ const voice = (() => {
   }
   return {
     init, show, spoken: 0,
-    set available(v) { if (available && !v) leave(); available = v; show() },
+    set available(v) { if (available && !v) leave(); available = v; document.body.classList.toggle('speaks', v); show() },
+    sayable, replay,
     sent() { queued = false; show() },
     silence,
     heard(e, live) {                                // something happened in the room

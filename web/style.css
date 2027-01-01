@@ -38,6 +38,8 @@ pre { background:var(--panel); border-radius:8px; padding:10px; overflow:auto; w
 .row { display:flex; gap:8px; justify-content:flex-end } #type { display:flex; gap:8px; padding-bottom:16px }
 #type { position:relative } #tags { position:absolute; bottom:calc(100% - 8px); left:max(18px, calc((100% - 720px) / 2)); min-width:220px; max-width:calc(100% - 36px); max-height:240px; overflow-y:auto; margin:0; padding:5px; list-style:none; background:var(--panel); border:1px solid var(--line); border-radius:10px; box-shadow:0 10px 40px #0009; z-index:4 }
 .lead-board #tags { left:14px } .shut #talk:has(#tags:not([hidden])) { overflow:visible } #tags li { padding:7px 10px; border-radius:7px; cursor:pointer; display:flex; gap:10px; justify-content:space-between } #tags li[aria-selected=true] { background:#262321 } #tags small { color:var(--muted); align-self:center }
+#log .play { display:none; vertical-align:middle; width:26px; height:20px; margin:-3px 0 -1px 2px; padding:0; background:none; border:0; user-select:none } .speaks #log .play { display:inline-grid; place-items:center }
+#log .play::before { content:""; width:9px; height:10px; background:var(--muted); clip-path:polygon(0 0, 100% 50%, 0 100%) } #log .play:hover::before { background:var(--text) } #log .play.on::before { height:9px; clip-path:none; background:#e9c9a8 }
 #log .tag { color:#e9c9a8 } #log .forme { border-left:3px solid #f2e9dc; padding-left:11px; margin-left:-14px }
 #board { width:420px; height:100%; border:0 }
 #room > * { grid-row:2 } #room > header { grid-row:1 } #people { grid-column:1 } #talk { grid-column:2 } #board { grid-column:3 }

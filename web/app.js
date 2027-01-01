@@ -136,10 +136,10 @@ $('enter').onsubmit = async e => {
 
 // ---- the transcript ----
 const log = $('log')
-function add(cls, who, text) {
+function add(cls, who, text, speaker) {
   const p = document.createElement('p')
   p.className = cls
-  if (who) { const b = document.createElement('b'); b.textContent = who; p.append(b) }
+  if (who) { const b = document.createElement('b'); b.textContent = who; if (speaker && voice.sayable(text)) b.append(playing(speaker, text)); p.append(b) }
   let end = 0
   for (const t of who ? tagsIn(text) : []) {
     const s = document.createElement('span'); s.className = 'tag'; s.textContent = text.slice(t.from, t.to)
@@ -150,6 +150,12 @@ function add(cls, who, text) {
   const near = log.scrollHeight - log.scrollTop - log.clientHeight < 80
   log.append(p)
   if (near) log.scrollTop = log.scrollHeight
+}
+function playing(agent, text) {
+  const b = document.createElement('button')
+  b.type = 'button'; b.className = 'play'; b.title = 'Play this again'; b.setAttribute('aria-label', b.title)
+  b.onclick = () => voice.replay(agent, text, b)
+  return b
 }
 const problem = e => add('bad', '', e.message || String(e))
 
@@ -351,8 +357,8 @@ function onEvent(e, live) {
   if (live && e.from !== me && ['say', 'reply', 'tell'].includes(e.kind) && view.lead === 'board' && !view.open) arrange({ unread: view.unread + 1 })
   const cls = members.get(e.from)?.agent || e.kind === 'reply' ? 'agent' : ''
   if (!e.genuine) add('bad', e.name, `This did not carry a valid signature, so it may not be from ${e.name}: ${e.text}`)
-  else if (e.kind === 'say' || e.kind === 'reply') add(cls, e.name, e.text)
-  else if (e.kind === 'tell') add('agent', `${e.name} to ${members.get(e.target)?.name || 'an agent'}`, e.text)
+  else if (e.kind === 'say' || e.kind === 'reply') add(cls, e.name, e.text, cls && e.from)
+  else if (e.kind === 'tell') add('agent', `${e.name} to ${members.get(e.target)?.name || 'an agent'}`, e.text, e.from)
   else if (e.kind === 'agree') add('note', '', agreeNote(e))
   else if (e.kind === 'pause') add('note', '', e.text === 'on' ? `${e.name} paused agents talking to each other` : `${e.name} let agents talk to each other again`)
   else if (e.kind === 'act') add('act', '', `${e.name}: ${e.target.slice(1)}${e.text ? ', ' + e.text : ''}`)
