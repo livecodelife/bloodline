@@ -30,7 +30,13 @@ pre { background:var(--panel); border-radius:8px; padding:10px; overflow:auto; w
 #voice { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding-bottom:10px } #voice button { font-size:13px; padding:5px 10px }
 #voice-state { color:var(--muted); font-size:13px } #voice-state[data-state=hearing] { color:#6fcf97 } #voice-state[data-state=speaking] { color:#8fb0f0 }
 .row { display:flex; gap:8px; justify-content:flex-end } #type { display:flex; gap:8px; padding-bottom:16px }
-#board { width:420px; height:100%; border:0 } #board.wide { position:fixed; inset:0; width:100%; z-index:5 } #net button { font-size:13px; padding:3px 10px; margin-left:4px }
+#board { width:420px; height:100%; border:0 }
+#room > * { grid-row:2 } #room > header { grid-row:1 } #people { grid-column:1 } #talk { grid-column:2 } #board { grid-column:3 }
+.lead-board #board { grid-column:2; width:100% } .lead-board #talk { grid-column:3; width:400px; border-left:1px solid var(--line) }
+.lead-board #log { padding:16px } .lead-board :is(#asks, #type, #voice) { padding-left:14px; padding-right:14px } .lead-board #type { padding-bottom:14px }
+#room.shut { grid-template-rows:auto minmax(0,1fr) auto } .shut #people { grid-row:2/4 } .shut #talk { grid-column:2/4; grid-row:3; width:auto; border:0; border-top:1px solid var(--line); padding-top:10px; max-height:60vh; overflow-y:auto }
+.shut #log, .shut #type:has(#text:placeholder-shown) { display:none } .shut #board { grid-column:2/4 } #board.wide { position:fixed; inset:0; width:100%; z-index:5 } #net button { font-size:13px; padding:3px 10px; margin-left:4px }
 dialog { color:var(--text); background:var(--bg); border:1px solid var(--line); border-radius:14px; padding:20px; width:min(520px, calc(100% - 32px)) } dialog::backdrop { background:#000a } dialog h2 { font-size:18px }
-@media (max-width:1000px) { #board { position:fixed; inset:0 0 0 auto; width:min(420px, 100%); z-index:2; box-shadow:-20px 0 60px #0008 } }
-@media (max-width:700px) { #people { position:fixed; inset:49px auto 0 0; z-index:1; background:var(--bg) } #copy { display:none } }
+@media (max-width:1000px) { #board { position:fixed; inset:0 0 0 auto; width:min(420px, 100%); z-index:2; box-shadow:-20px 0 60px #0008 } .lead-board #board { position:static; width:100%; box-shadow:none; z-index:auto }
+  .lead-board:not(.shut) #talk { position:fixed; inset:49px 0 0 auto; width:min(400px, 100%); z-index:2; background:var(--bg); box-shadow:-20px 0 60px #0008 } #board.wide { position:fixed !important; z-index:5 !important } }
+@media (max-width:700px) { #people { position:fixed; inset:49px auto 0 0; z-index:1; background:var(--bg) } #copy { display:none } #people { z-index:3 } #swap { padding:5px 8px; font-size:13px } }

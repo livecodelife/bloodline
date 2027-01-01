@@ -152,11 +152,29 @@ function settle(match) { for (const [id, a] of asks) if (match(id, a)) { a.box.r
 // ---- the board ----
 const board = $('board')
 let cards = [], opened = false
-function showBoard(on) { board.hidden = !on; $('show-board').hidden = on }
+// One of the two is the main view, and the other slides in from the right. With the conversation away, requests,
+// voice and anything waiting in the message box stay in a strip under the board.
+const view = { lead: localStorage.getItem('view:lead') || 'board', open: localStorage.getItem('view:open') !== 'off', unread: 0 }
+function arrange(change = {}) {
+  Object.assign(view, change)
+  const boardLeads = view.lead === 'board', log = $('log'), end = log.scrollHeight - log.scrollTop - log.clientHeight < 60
+  if (boardLeads && view.open) view.unread = 0
+  $('room').className = boardLeads ? (view.open ? 'lead-board' : 'lead-board shut') : 'lead-talk'
+  board.hidden = !boardLeads && !view.open
+  $('side').hidden = !boardLeads && view.open        // the board has its own button to go away
+  const name = !boardLeads ? 'Board' : view.open ? 'Hide conversation' : 'Conversation'
+  $('side').title = name; $('side').setAttribute('aria-label', name); $('side').setAttribute('aria-pressed', view.open)
+  $('count').textContent = (boardLeads ? view.unread : cards.length) || ''
+  $('swap').textContent = boardLeads ? 'Conversation first' : 'Board first'
+  board.contentWindow.board?.lead(boardLeads)
+  if (end) log.scrollTop = log.scrollHeight
+}
+function slide(open) { localStorage.setItem('view:open', open ? 'on' : 'off'); arrange({ open }) }
 function draw() {
   const b = board.contentWindow.board
   if (!b) return
-  b.onhide = () => showBoard(false)
+  b.onhide = () => slide(false)
+  b.lead(view.lead === 'board')
   b.onremove = id => api('board/remove', { id }).catch(problem)
   b.onwide = on => board.classList.toggle('wide', on)
   b.onsend = clicked
@@ -171,7 +189,7 @@ function clicked(id, _title, text) {
   if (c.owner === me) return act('say', '', said).catch(problem)
   const box = $('text')
   box.value = box.value.trim() ? `${box.value.trim()} ${said}` : said
-  board.classList.remove('wide'); box.focus()
+  board.contentWindow.board.narrow(); if (view.lead === 'board') slide(true); box.focus()
   add('note', '', `That card is from ${c.by}, which is not your agent. What it would say is in the message box. Press Send if you agree.`)
 }
 // Pictures are kept apart from the cards, and fetched once.
@@ -189,14 +207,14 @@ function picture(content) {
 board.addEventListener('load', draw)
 async function readBoard() {
   cards = (await (await api('board')).json()).cards
-  $('count').textContent = cards.length || ''
-  if (cards.length && !opened) { opened = true; showBoard(innerWidth > 1000) }
-  draw()
+  if (cards.length && !opened) { opened = true; if (view.lead === 'talk') view.open = innerWidth > 1000 }
+  arrange(); draw()
 }
 
 // ---- what happens in the room ----
 function onEvent(e, live) {
   voice.heard(e, live)
+  if (live && e.from !== me && ['say', 'reply', 'tell'].includes(e.kind) && view.lead === 'board' && !view.open) arrange({ unread: view.unread + 1 })
   const cls = members.get(e.from)?.agent || e.kind === 'reply' ? 'agent' : ''
   if (!e.genuine) add('bad', e.name, `This did not carry a valid signature, so it may not be from ${e.name}: ${e.text}`)
   else if (e.kind === 'say' || e.kind === 'reply') add(cls, e.name, e.text)
@@ -267,7 +285,8 @@ async function copy(button, text) {
   setTimeout(() => { button.textContent = was }, 1500)
 }
 $('fold').onclick = () => { $('people').hidden = !$('people').hidden; $('fold').setAttribute('aria-pressed', !$('people').hidden) }
-$('show-board').onclick = () => showBoard(true)
+$('side').onclick = () => { slide(!view.open); if (view.open && view.lead === 'board') $('text').focus() }
+$('swap').onclick = () => { const lead = view.lead === 'board' ? 'talk' : 'board'; localStorage.setItem('view:lead', lead); arrange({ lead, open: true }); localStorage.setItem('view:open', 'on') }
 $('copy').onclick = () => copy($('copy'), location.origin + '/r/' + ROOM)
 $('connect').onclick = async () => {
   try {
@@ -307,7 +326,7 @@ function arrive() {
   }
 }
 
-function enter() { $('door').hidden = true; $('room').hidden = false; if (innerWidth <= 700) $('fold').click(); $('text').focus(); follow() }
+function enter() { $('door').hidden = true; $('room').hidden = false; if (innerWidth <= 700) $('fold').click(); arrange(view.lead === 'talk' ? { open: false } : {}); $('text').focus(); follow() }
 async function begin() {
   if (token) return enter()
   if (ROOM) try { token = (await knock('', '')).token; return enter() } catch (e) { if (e.status !== 403) return door(e.message) }

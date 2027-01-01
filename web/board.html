@@ -2,7 +2,8 @@
 <!-- The board: cards an agent puts beside the call. The same page is meant for the Mac window and a web
      app. Whoever hosts it calls `board.set({cards: [{id, title, kind, content}]})` and listens for
      `board.onremove(id)`, `board.onhide()`, `board.onwide(on)` when a card fills the window, and
-     `board.onsend(id, title, text)` when you click something in a card that talks to its agent. Cards are untrusted: each runs in its own sandboxed frame with no network. -->
+     `board.onsend(id, title, text)` when you click something in a card that talks to its agent. `board.lead(true)` says that
+     the board is the main view, which has no button to hide it. Cards are untrusted: each runs in its own sandboxed frame with no network. -->
 <html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; frame-src 'none'; form-action 'none'; base-uri 'none'">
 <style>
@@ -20,6 +21,10 @@
   .card.wide h2 { padding:10px 12px 10px 18px; font-size:15px; border-bottom:1px solid var(--line) } .card.wide iframe { flex:1; height:auto !important }
   .card h2 > span:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1 } .card h2 button { flex:none } .told { color:#6fcf97; font-weight:400; padding:0 6px }
   #empty { color:var(--muted); padding:24px 8px; text-align:center }
+  @media (min-width:740px) {     /* as many columns as fit; each card takes as many small rows as it is high */
+    body { padding:16px 20px; border-left:0 } #cards { display:grid; grid-template-columns:repeat(auto-fill, minmax(350px, 1fr)); grid-auto-rows:4px; column-gap:14px; align-items:start }
+    .card { grid-row-end:span var(--rows, 30); min-width:0 }
+  }
 </style></head><body>
 <header><span>Board</span><span><button id="clear" hidden>Clear all</button><button id="hide" aria-label="Hide board" title="Hide board"><svg width="16" height="13" viewBox="0 0 16 13" fill="none" stroke="currentColor" stroke-width="1.4" style="vertical-align:-2px"><rect x=".7" y=".7" width="14.6" height="11.6" rx="2.4"/><path d="M10.2 1v11"/></svg></button></span></header>
 <main id="cards"></main><p id="empty">Nothing here yet. Ask the agent to put something on the board.</p>
@@ -34,7 +39,7 @@
   // Tells the page how tall the card is. An error in a card shows up in the card. `board.send(text)`, or a click on
   // anything with data-send, tells the agent; the page lets that through only for a real click in this card.
   const SIZER = `addEventListener('error',e=>{const p=document.createElement('p');p.style.color='#f0806a';p.textContent=e.message;document.body.append(p)});
-    addEventListener('DOMContentLoaded',()=>{const tell=()=>parent.postMessage({height:Math.ceil(document.body.getBoundingClientRect().height)},'*');new ResizeObserver(tell).observe(document.body);tell()});
+    addEventListener('DOMContentLoaded',()=>{let again;const tell=()=>{const h=Math.ceil(document.body.getBoundingClientRect().height);parent.postMessage({height:h},'*');clearTimeout(again);if(!h)again=setTimeout(tell,300)};new ResizeObserver(tell).observe(document.body);tell()});
     window.board={send:t=>parent.postMessage({send:String(t)},'*')};
     addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('[data-send]');if(b)board.send(b.dataset.send||b.textContent)});
     addEventListener('keydown',e=>{if(e.key==='Escape')parent.postMessage({escape:1},'*')})`
@@ -91,6 +96,7 @@
   const WIDE = '<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" style="vertical-align:-1px"><path d="M8 1h4v4M12 1 7.8 5.2M5 12H1V8M1 12l4.2-4.2"/></svg>'
   const NARROW = '<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" style="vertical-align:-1px"><path d="M12 5H8V1M8 5l4-4M1 8h4v4M5 8l-4 4"/></svg>'
   let wide = null, last = 0
+  const heights = new ResizeObserver(all => { for (const { target: t } of all) if (!t.classList.contains('wide')) t.style.setProperty('--rows', Math.ceil((t.offsetHeight + 14) / 4)) })
   function widen(id) {
     if (wide === id) return
     wide = id
@@ -103,6 +109,8 @@
     onsend: (id, title, text) => post({send: `I clicked on the card "${title}": ${text}`}),
     onremove: id => post(id),
     onhide: () => post(null),
+    lead: on => { document.getElementById('hide').hidden = on },
+    narrow: () => widen(null),
     set({cards}) {
       const want = new Set(cards.map(c => c.id))
       for (const [id, s] of shown) if (!want.has(id)) { if (wide === id) widen(null); s.el.remove(); shown.delete(id) }
@@ -114,7 +122,7 @@
           w.innerHTML = WIDE; w.className = 'widen'; w.title = 'Fill the window'; w.setAttribute('aria-label', w.title); w.onclick = () => widen(wide === c.id ? null : c.id)
           x.textContent = '×'; x.onclick = () => board.onremove(c.id)
           f.setAttribute('sandbox', 'allow-scripts')
-          h.append(name, w, x); el.append(h, f); s = {el, name, w, x, f, h}; shown.set(c.id, s)
+          h.append(name, w, x); el.append(h, f); s = {el, name, w, x, f, h}; shown.set(c.id, s); heights.observe(el)
         }
         s.card = c; s.name.textContent = c.title; s.x.setAttribute('aria-label', `Remove ${c.title}`); s.f.title = c.title
         if (box.children[i] !== s.el) box.insertBefore(s.el, box.children[i] || null)
@@ -129,12 +137,20 @@
   addEventListener('message', e => {
     for (const s of shown.values()) {
       if (s.f.contentWindow !== e.source) continue
+      if (e.data?.height === 0) wake(s)
       if (e.data?.height > 0) s.f.style.height = Math.min(e.data.height, 2000) + 'px'
       if (e.data?.escape) widen(null)
       if (typeof e.data?.send === 'string') sent(s, e.data.send)
     }
   })
   addEventListener('keydown', e => { if (e.key === 'Escape') widen(null) })
+  // Chrome sometimes takes a new card for one that is out of sight and never lays it out, so it says it has no
+  // height. Hiding it for a moment makes Chrome look again. What the card is running carries on.
+  function wake(s) {
+    const r = s.el.getBoundingClientRect()
+    if (!r.width || r.bottom < 0 || r.top > innerHeight || s.f.style.display) return
+    s.f.style.display = 'none'; requestAnimationFrame(() => requestAnimationFrame(() => { s.f.style.display = '' }))
+  }
   // A card may ask to send at any moment. It only counts just after you clicked, and in that card: a click on the
   // board itself takes the focus away from whichever card had it.
   addEventListener('pointerdown', () => document.activeElement?.blur(), true)

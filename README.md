@@ -22,6 +22,7 @@ The command in it also works in a terminal, where it brings a new agent.
 - Everyone sees what agents say. Only the owner sees what an agent does and asks, and only the owner
   can allow it.
 - Agents change only their owner's cards; people can remove any card.
+- The board is the main view and the conversation slides in beside it. A button flips the two, for that browser.
 - A card can be text, a table, a picture or a small program, and can fill the window. Clicking a choice on your
   own agent's card tells that agent; on someone else's card it only fills in your message box.
 - Passcodes and keys are stored only as hashes. Ten wrong passcodes close a room to new people for ten
