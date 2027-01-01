@@ -1,0 +1,89 @@
+#!/bin/bash
+# Keep a relay running beside the rooms, for voice calls between people whose networks keep them apart. For Linux,
+# after bin/setup --service. ADDRESS is where people reach this computer's UDP port 3478 from outside, as HOST:PORT.
+#   bin/relay ADDRESS        bin/relay --remove
+# It is the relay of Anomaly's blood-p2p. It passes on sound that only the people in the call can unlock, and keeps
+# nothing. Only someone in a call gets a pass, for twelve hours, and what it relays never leaves this computer except
+# to the person it is for, so it is no way to reach anything else.
+set -euo pipefail
+VERSION=86eaf73502f3d351ded9b5ffea060f25c247b1b5      # v0.6.0
+INSIDE=203.0.113.1                                    # kept for examples, so nothing real is there
+TO="${1:-}" SRC="$HOME/.local/share/bloodline-relay" DROP=/etc/systemd/system/bloodline.service.d/relay.conf
+[ "$(uname -s)" = Linux ] || { echo "The relay is for Linux." >&2; exit 1; }
+if [ "$TO" = --remove ]; then
+  sudo systemctl disable -q --now bloodline-relay 2>/dev/null || true
+  sudo rm -f /etc/systemd/system/bloodline-relay.service "$DROP" /etc/bloodline/relay.env /etc/bloodline/rooms.env /usr/local/bin/bloodline-relay
+  sudo systemctl daemon-reload; sudo systemctl restart bloodline
+  echo "The relay is gone. Its source is still in $SRC."; exit
+fi
+[[ "$TO" =~ ^[A-Za-z0-9.-]+:[0-9]+$ ]] || { sed -n '2,5s/^# *//p' "$0" >&2; exit 2; }
+say() { echo; echo "== $*"; }
+
+say "Building the relay"
+command -v git >/dev/null && command -v clang >/dev/null && command -v ip >/dev/null || sudo env DEBIAN_FRONTEND=noninteractive apt-get -qq install -y git clang lld curl iproute2 >/dev/null
+[ -d "$SRC/.git" ] || git init -q "$SRC"
+cd "$SRC"
+git fetch -q --depth 1 https://github.com/anomalyco/blood-p2p "$VERSION"
+git checkout -q --detach "$VERSION"
+if [ "$(cat .built 2>/dev/null)" != "$VERSION" ]; then
+  B="$(bash scripts/install-toolchain.sh)"              # its own compiler, kept in this folder and checked
+  PATH="$B:$PATH" blood build p2p_relay_srv.main --release -o bloodline-relay
+  echo "$VERSION" > .built
+fi
+sudo install -m 755 bloodline-relay /usr/local/bin/bloodline-relay
+
+say "Service"
+key() { od -An -tx1 -N32 /dev/urandom | tr -d ' \n'; }
+sudo install -d -m 700 /etc/bloodline
+SECRET="$(sudo sed -n 's/^TURN_AUTH_SECRET=//p' /etc/bloodline/relay.env 2>/dev/null || true)"; [ -n "$SECRET" ] || SECRET="$(key)"
+( umask 077
+  sudo install -m 600 /dev/stdin /etc/bloodline/relay.env <<E
+TURN_AUTH_SECRET=$SECRET
+TURN_NONCE_SECRET=$(key)
+INFERNO_PUBLIC_IP=$INSIDE
+TURN_REALM=bloodline
+TURN_PORT=3478
+TURN_PORT_MIN=49200
+TURN_PORT_MAX=49455
+HTTP_LISTEN_ADDR=127.0.0.1:7478
+MAX_CONNS=4
+E
+  sudo install -m 600 /dev/stdin /etc/bloodline/rooms.env <<E
+ROOMS_TURN=turn:$TO?transport=udp
+ROOMS_TURN_SECRET=$SECRET
+E
+)
+# Both ends of a relayed call are at the address inside. The rule keeps anything sent from there from going out.
+sudo tee /etc/systemd/system/bloodline-relay.service >/dev/null <<U
+[Unit]
+Description=Bloodline relay for voice calls
+After=network-online.target
+Wants=network-online.target
+[Service]
+DynamicUser=yes
+EnvironmentFile=/etc/bloodline/relay.env
+ExecStartPre=+$(command -v ip) address replace $INSIDE/32 dev lo
+ExecStartPre=-+$(command -v ip) rule del pref 100 from $INSIDE prohibit
+ExecStartPre=+$(command -v ip) rule add pref 100 from $INSIDE prohibit
+ExecStart=/usr/local/bin/bloodline-relay
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+MemoryMax=256M
+[Install]
+WantedBy=multi-user.target
+U
+sudo install -d "$(dirname "$DROP")"
+printf '[Service]\nEnvironmentFile=/etc/bloodline/rooms.env\n' | sudo tee "$DROP" >/dev/null
+sudo systemctl daemon-reload
+sudo systemctl enable -q bloodline-relay
+sudo systemctl restart bloodline-relay bloodline
+sleep 1
+# Ask it the question a browser asks first.
+exec 3<>/dev/udp/127.0.0.1/3478
+printf '\x00\x01\x00\x00\x21\x12\xa4\x42bloodline-ok' >&3
+[ "$(timeout 3 dd bs=1500 count=1 <&3 2>/dev/null | od -An -tx1 -N2 | tr -d ' ')" = 0101 ] || { echo "It does not answer. See: journalctl -u bloodline-relay" >&2; exit 1; }
+say "The relay runs. Calls now use $TO"

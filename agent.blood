@@ -472,7 +472,7 @@ test "another agent reaches ours only with our owner's signed agreement" {
     let room = "0123456789ab"
     let nova = Shown { id: "a2", name: "Nova", agent: true, owner: "p2", open: false, here: true, keys: [Vouched { pub: public_of(BOT), cert: sign(ANA, vouch(room, public_of(BOT))) }], gone: false, on: Vec.new() }
     let ana = Shown { id: "p2", name: "Ana", agent: false, owner: "p2", open: false, here: true, keys: [Vouched { pub: public_of(ANA), cert: "" }], gone: false, on: Vec.new() }
-    let a = About { name: "", me: "a1", started: false, now: 0, voice: false, paused: false, members: [move nova, move ana], agreements: Vec.new() }
+    let a = About { name: "", me: "a1", started: false, now: 0, voice: false, paused: false, members: [move nova, move ana], agreements: Vec.new(), calls: Vec.new(), in_call: Vec.new(), due: Vec.new() }
     let e = test_event(BOT, "a2", "tell", 1_000, "a1", "hello")
     assert !may_reach(e, l, a, 2_000)
     let forged = signed_act(room, ANA, "agree", 5, "aa", public_of(ANA), "yes")

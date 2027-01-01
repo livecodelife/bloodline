@@ -4,7 +4,8 @@
      `board.onremove(id)`, `board.onhide()`, `board.onwide(on)` when a card fills the window, and
      `board.onsend(id, title, text)` when you click something in a card that talks to its agent. `board.onopen(url)`
      opens a link, once you have seen where it goes and said yes. Pages are tabs:
-     `board.onpages({what, page, to, id})` asks for a change to them (see pages.blood), `board.onpage(name)` says which
+     `board.set` may also name voice calls, `calls: [{id, title, when, who, notes, on}]`, newest first: the page Calls then
+     shows the notes of one call at a time, and `board.oncall(id)` says which. `board.onpages({what, page, to, id})` asks for a change to them (see pages.blood), `board.onpage(name)` says which
      one you look at, and `board.show(name)` goes to one. `board.lead(true)` says that
      the board is the main view, which has no button to hide it. Cards are untrusted: each runs in its own sandboxed frame with no network. -->
 <html><head><meta charset="utf-8">
@@ -32,6 +33,7 @@
   .card.wide h2 { padding:10px 12px 10px 18px; font-size:15px; border-bottom:1px solid var(--line) } .card.wide iframe { flex:1; height:auto !important }
   .card h2 > span:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1 } .card h2 button { flex:none } .told { color:#f2e9dc; font-weight:400; padding:0 6px }
   .goto { flex-wrap:wrap; display:flex; align-items:center; gap:6px; margin:8px 10px 0; padding:8px 8px 8px 12px; border:1px solid var(--line); border-radius:8px; background:#262321; font-size:13px } .goto p { flex:1; min-width:0; margin:0 } .goto small { display:block; max-height:5.4em; overflow:auto; overflow-wrap:anywhere; color:var(--muted); font-size:12px } .goto .yes { color:#1a1512; background:#f2e9dc }
+  #calls { display:flex; flex-wrap:wrap; align-items:center; gap:4px 14px; margin:0 0 12px; color:var(--muted) } #calls[hidden] { display:none } #calls select { max-width:100%; font:inherit; font-weight:600; color:var(--text); background:#262321; border:1px solid var(--line); border-radius:8px; padding:7px 10px; outline-color:#f2e9dc }
   #empty { color:var(--muted); padding:24px 8px; text-align:center }
   @media (min-width:740px) {     /* as many columns as fit; each card takes as many small rows as it is high */
     body { padding:16px 20px; border-left:0 } #cards { display:grid; grid-template-columns:repeat(auto-fill, minmax(350px, 1fr)); grid-auto-rows:4px; column-gap:14px; align-items:start }
@@ -39,7 +41,7 @@
   }
 </style></head><body>
 <header><div><div id="tabs" role="tablist" aria-label="Pages"></div><button id="add" aria-label="Add a page" title="Add a page">+</button><button id="hide" aria-label="Hide board" title="Hide board"><svg width="16" height="13" viewBox="0 0 16 13" fill="none" stroke="currentColor" stroke-width="1.4" style="vertical-align:-2px"><rect x=".7" y=".7" width="14.6" height="11.6" rx="2.4"/><path d="M10.2 1v11"/></svg></button></div><form id="tools" hidden></form></header>
-<main id="cards"></main><p id="empty">Nothing here yet. Ask the agent to put something on the board.</p>
+<div id="calls" hidden><select id="which" aria-label="Which call"></select><span id="of"></span></div><main id="cards"></main><p id="empty">Nothing here yet. Ask the agent to put something on the board.</p>
 <script>
 (() => {
   const POLICY = document.querySelector('meta[http-equiv]').content
@@ -111,8 +113,9 @@
   const WIDE = '<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" style="vertical-align:-1px"><path d="M8 1h4v4M12 1 7.8 5.2M5 12H1V8M1 12l4.2-4.2"/></svg>'
   const DOWN = '<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" style="vertical-align:-1px"><path d="M6.5 1v7.5M3 5.5l3.5 3.5L10 5.5M1 12h11"/></svg>'
   const NARROW = '<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" style="vertical-align:-1px"><path d="M12 5H8V1M8 5l4-4M1 8h4v4M5 8l-4 4"/></svg>'
+  let calls = [], chosen = '', newest = ''
   let wide = null, last = 0, pages = [], page = '', going = '', known = false
-  const news = new Set(), $ = id => document.getElementById(id)
+  const news = new Set(), $ = id => document.getElementById(id), NOTHING = $('empty').textContent
   const heights = new ResizeObserver(all => { for (const { target: t } of all) if (!t.classList.contains('wide')) t.style.setProperty('--rows', Math.ceil((t.offsetHeight + 14) / 4)) })
   function widen(id) {
     if (wide === id) return
@@ -127,9 +130,11 @@
     news.delete(name); paint()
   }
   function paint() {
-    if (wide !== null && shown.get(wide)?.card.page !== page) widen(null)
+    const one = page === 'Calls' && calls.length, here = c => c.page === page && !(one && c.call && c.call !== chosen && calls.some(k => k.id === c.call))
+    if (wide !== null && !(shown.get(wide) && here(shown.get(wide).card))) widen(null)
+    callsRow(one)
     let some = 0
-    for (const s of shown.values()) { s.el.hidden = s.card.page !== page; if (!s.el.hidden) some++ }
+    for (const s of shown.values()) { s.el.hidden = !here(s.card); if (!s.el.hidden) some++ }
     $('empty').hidden = some > 0
     $('tabs').replaceChildren(...pages.map(name => {
       const b = document.createElement('button'), on = name === page
@@ -140,6 +145,14 @@
       return b
     }))
     $('tabs').querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }
+  function callsRow(on) {
+    const k = calls.find(k => k.id === chosen), now = JSON.stringify([calls, chosen])
+    $('calls').hidden = !on; $('empty').textContent = on ? 'No notes of this call yet.' : NOTHING
+    if (!k || callsRow.now === now) return
+    callsRow.now = now
+    $('which').replaceChildren(...calls.map(k => new Option(`${k.title}, ${k.when}`, k.id))); $('which').value = chosen
+    $('of').textContent = [k.who, k.notes && `${k.notes} ${/ and |, /.test(k.notes) ? 'take' : 'takes'} the notes`].filter(Boolean).join(' · ')
   }
   const change = (what, more) => board.onpages({ what, page, to: '', id: '', ...more })
   // The row under the tabs: what you can do with this page, or a box for a name.
@@ -174,6 +187,7 @@
     onopen: url => window.webkit?.messageHandlers?.board ? post({open: url}) : window.open(url, '_blank', 'noopener,noreferrer'),
     onreturn: () => {},
     onsave: () => true,
+    oncall: () => {},
     onremove: id => post(id),
     onhide: () => post(null),
     onpages: change => post({pages: change}),
@@ -181,7 +195,9 @@
     show: name => { going = name; look(name) },
     lead: on => { document.getElementById('hide').hidden = on },
     narrow: () => widen(null),
-    set({cards, pages: names}) {
+    set({cards, pages: names, calls: all}) {
+      calls = all || []
+      if (calls.length && (calls[0].id !== newest || !calls.some(k => k.id === chosen))) chosen = newest = calls[0].id
       const before = pages, was = pages.indexOf(page)
       pages = names?.length ? names : ['Board']; if (!names) known = false
       cards = cards.map(c => ({ ...c, page: pages.includes(c.page) ? c.page : pages[0] }))
@@ -251,6 +267,7 @@
     document.body.append(a); a.click(); a.remove()
     if (data) setTimeout(() => URL.revokeObjectURL(a.href), 60000)
   }
+  $('which').onchange = () => { chosen = $('which').value; paint(); board.oncall(chosen) }
   document.getElementById('hide').onclick = () => board.onhide()
   $('add').onclick = () => tools('add')
   addEventListener('message', e => {

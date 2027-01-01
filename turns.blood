@@ -84,7 +84,7 @@ fn said_lately(room: str) -> Vec<Event> needs { std.sys.Env, std.sys.Fs } fails 
     let end = end_of(room)
     for line in read_events(room, if end > 400_000 { end - 400_000 } else { 0 })?.lines.split("\n") {
         let e = std.json.decode<Event>(line) catch { std.json.Bad { .. } => continue }
-        if e.kind == "say" { out.push(move e) }
+        if e.kind == "say" && !in_call(e.target) { out.push(move e) }
     }
     out
 }

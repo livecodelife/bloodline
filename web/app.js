@@ -136,7 +136,7 @@ $('enter').onsubmit = async e => {
 
 // ---- the transcript ----
 const log = $('log')
-function add(cls, who, text, speaker) {
+function said(cls, who, text, speaker) {
   const p = document.createElement('p')
   p.className = cls
   if (who) { const b = document.createElement('b'); b.textContent = who; if (speaker && voice.sayable(text)) b.append(playing(speaker, text)); p.append(b) }
@@ -147,6 +147,10 @@ function add(cls, who, text, speaker) {
     if (t.id === me && who !== members.get(me)?.name) p.classList.add('forme')
   }
   p.append(text.slice(end))
+  return p
+}
+function add(cls, who, text, speaker) {
+  const p = said(cls, who, text, speaker)
   const near = log.scrollHeight - log.scrollTop - log.clientHeight < 80
   log.append(p)
   if (near) log.scrollTop = log.scrollHeight
@@ -166,17 +170,26 @@ async function people() {
   me = r.me; voice.available = r.voice; members = new Map(r.members.map(m => [m.id, m])); agreements = r.agreements; paused = r.paused
   $('title').textContent = document.title = r.name
   const kept = identity.rooms()[ROOM]; if (kept && (kept.name !== r.name || kept.started !== r.started)) identity.keepRoom(ROOM, { name: r.name, started: r.started })
-  const rows = []
+  call.room(r)
+  let rows = []
   for (const p of r.members) if (!p.agent) {
-    rows.push(row(p, [p.id === me ? 'You' : stranger(p), placed(p)].filter(Boolean).join(' · ')))
+    rows.push(row(p, [p.id === me ? 'You' : stranger(p), call.about(p), placed(p)].filter(Boolean).join(' · ')))
     if (p.id !== me) rows.push(agreeing(p))
-    for (const a of r.members) if (a.agent && !a.gone && a.owner === p.id && (a.here || p.id === me)) rows.push(row(a, !a.here ? 'Not connected' : a.open ? 'Answers everyone' : p.id === me ? 'Your agent' : `Answers ${p.name}`))
+    for (const a of r.members) if (a.agent && !a.gone && a.owner === p.id && (a.here || p.id === me)) rows.push(row(a, !a.here ? 'Not connected' : call.about(a) || (a.open ? 'Answers everyone' : p.id === me ? 'Your agent' : `Answers ${p.name}`)))
+  }
+  // In a call, the list says who you can hear, and which agents read along.
+  if (call.inside) {
+    const inIt = new Set(call.inIt.map(p => p.who)), ears = new Set(call.live?.ears.map(e => e.agent)), of = li => members.get(li.dataset.id)
+    const part = (name, test) => { const some = rows.filter(li => of(li) && test(of(li))); if (!some.length) return []; const h = document.createElement('li'); h.className = 'part'; h.textContent = name; return [h, ...some] }
+    rows = [...part('In the call', m => inIt.has(m.id)), ...part('Listening in', m => ears.has(m.id)), ...part('Typing only', m => !m.agent && !inIt.has(m.id)), ...part('Not listening', m => m.agent && !ears.has(m.id))]
   }
   hint()
-  const shape = JSON.stringify([r.members, r.agreements, r.paused, [...busy]])
+  const shape = JSON.stringify([r.members, r.agreements, r.paused, [...busy], r.calls, call.inside, [...new Set(call.inIt.map(p => p.who + p.muted))]])
   if (shape === people.shape) return             // leave the buttons alone while nothing has changed
   people.shape = shape
-  $('list').replaceChildren(...rows)
+  if ($('list').contains(document.activeElement) && document.activeElement.className === 'ear') { people.shape = ''; return }      // a choice is open
+  $('list').replaceChildren(...rows); $('list').classList.toggle('flat', call.inside)
+  draw()
   $('hold').hidden = r.members.filter(m => m.agent && !m.gone).length < 2
   $('hold').textContent = paused ? 'Let agents talk to each other' : 'Pause agents talking'
 }
@@ -220,11 +233,12 @@ async function genuine(e) {
 function row(m, note) {
   const li = document.createElement('li')
   li.className = [m.agent ? 'agent' : '', m.here ? 'here' : '', m.here && busy.has(m.id) ? 'busy' : ''].join(' ')
-  li.append(m.name)
+  li.append(m.name); li.dataset.id = m.id
   if (m.keys.length) li.title = 'Key ' + m.keys.at(-1).pub.slice(0, 16)
   const state = m.agent && m.here && busy.has(m.id) ? 'Working' : note
   if (state) { const s = document.createElement('small'); s.textContent = state; li.append(s) }
   if (m.agent && m.owner === me) li.lastChild.append(removal(m))
+  const ear = m.here && call.ear(m); if (ear) li.append(ear)
   return li
 }
 
@@ -294,8 +308,9 @@ function draw() {
   b.onwide = on => board.classList.toggle('wide', on)
   b.onsend = clicked
   b.onreturn = broughtBack
+  b.oncall = id => call.show(id)
   b.onsave = () => { if (!mac || window.bloodlineSaves) return true; problem(new Error('This version of the Mac app cannot save files yet. Quit Bloodline and open it again, or use your browser.')); return false }
-  b.set({ cards: cards.map(c => ({ ...c, title: `${c.title} · ${c.by}`, file: c.title, type: c.content.split(':')[2], content: c.kind === 'image' ? picture(c.content) : c.kind === 'video' ? film(c.content) : c.content })), pages })
+  b.set({ cards: cards.map(c => ({ ...c, title: `${c.title} · ${c.by}`, file: c.title, type: c.content.split(':')[2], content: c.kind === 'image' ? picture(c.content) : c.kind === 'video' ? film(c.content) : c.content })), pages, calls: call.past })
 }
 // A card's words were written by an agent, so what it sends says that it was a click. Your own agent hears it at
 // once. From someone else's card it only goes in the box, for you to read and send.
@@ -353,6 +368,7 @@ async function readBoard() {
 
 // ---- what happens in the room ----
 function onEvent(e, live) {
+  if (e.kind === 'say' && /^(call|notes)\//.test(e.target)) return      // it is in the call's transcript
   voice.heard(e, live)
   if (e.kind === 'say' && e.from === me) { const to = (e.next?.length ? e.next : e.to).at(-1); if (to) talking = lastAgent = to; else if (tagsIn(e.text).length) talking = ''; hint() }
   if (live && e.from !== me && ['say', 'reply', 'tell'].includes(e.kind) && view.lead === 'board' && !view.open) arrange({ unread: view.unread + 1 })
@@ -363,7 +379,7 @@ function onEvent(e, live) {
   else if (e.kind === 'agree') add('note', '', agreeNote(e))
   else if (e.kind === 'pause') add('note', '', e.text === 'on' ? `${e.name} paused agents talking to each other` : `${e.name} let agents talk to each other again`)
   else if (e.kind === 'act') add('act', '', `${e.name}: ${e.target.slice(1)}${e.text ? ', ' + e.text : ''}`)
-  else if (e.kind === 'note') add('note', '', e.text)
+  else if (e.kind === 'note' || e.kind === 'call') { if (e.text) add('note', '', e.text) }
   else if (e.kind === 'problem') add('bad', e.name, e.text)
   else if (e.kind === 'join') add('note', '', `${e.name} joined`)
   else if (e.kind === 'leave') { add('note', '', `${e.name} left`); busy.delete(e.from); settle((_, a) => a.agent === e.from) }
@@ -402,7 +418,7 @@ async function follow() {
   }
 }
 // The page does not change by itself when the server is updated, so say so.
-const parts = async () => (await Promise.all(['/', '/app.js', '/voice.js', '/board.html', '/style.css'].map(p => fetch(p).then(r => (r.ok ? r.text() : Promise.reject(r)))))).join('')
+const parts = async () => (await Promise.all(['/', '/app.js', '/voice.js', '/call.js', '/board.html', '/style.css'].map(p => fetch(p).then(r => (r.ok ? r.text() : Promise.reject(r)))))).join('')
 const mine = parts().catch(() => '')
 async function newer() {
   try {
@@ -436,7 +452,7 @@ function goesOn() {                                  // who gets a message witho
 }
 function hint() {
   const to = goesOn(), some = [...members.values()].some(m => m.id !== me && m.here)
-  $('text').placeholder = to ? `Message ${to.name}${to.here ? '' : ' (not connected)'}` + (some ? ', or @ someone' : '') : some ? 'Message the room, or @ someone' : 'Message the room'
+  $('text').placeholder = call.typing ? 'Type into the call' : to ? `Message ${to.name}${to.here ? '' : ' (not connected)'}` + (some ? ', or @ someone' : '') : some ? 'Message the room, or @ someone' : 'Message the room'
 }
 /** The ids of the agents that `text` goes to. */
 function agentsFor(text) { const t = tagsIn(text); return t.length ? t.map(x => x.id).filter(id => members.get(id)?.agent) : [goesOn()?.id].filter(Boolean) }
@@ -508,7 +524,7 @@ $('type').onsubmit = async e => {
   e.preventDefault()
   const text = $('text').value.trim()
   if (!text) return
-  try { await act('say', '', text); $('text').value = ''; noPicker(); voice.sent() } catch (err) { problem(err) }
+  try { if (call.typing) await call.type(text); else await act('say', '', text); $('text').value = ''; noPicker(); voice.sent() } catch (err) { problem(err) }
 }
 
 // ---- buttons ----

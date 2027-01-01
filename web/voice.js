@@ -10,8 +10,9 @@ const voice = (() => {
   // ---- hearing you: 20 ms blocks ----
   const PRE = 20, END = 45, LONGEST = 50 * 60, NO_SHOW = 500
   let pre = [], said = [], floor = 0.004, loud = 0, quiet = 0, voiced = 0, hearing = false
+  let calling = null                                // in a call: who gets the words, and the sound itself
   let ready = false, openFor = 0, spoke = false, rest = 0, waiting = 0
-  function deafen() { pre = []; said = []; hearing = false; loud = 0; openFor = 0; spoke = false; ready = !walkie }
+  function deafen() { pre = []; said = []; hearing = false; loud = 0; openFor = 0; spoke = false; ready = !walkie || !!calling }
   function onBlock(b) {
     if (!on || muted) return
     let e = 0
@@ -38,7 +39,8 @@ const voice = (() => {
     }
     said.push(b)
     if (now) { voiced++; quiet = 0 } else quiet++
-    if (quiet >= END || said.length >= LONGEST) finish()
+    // In a call a long turn is written down in parts, cut where you take a breath.
+    if (quiet >= (calling ? (said.length > 600 ? 10 : 35) : END) || said.length >= (calling ? 1000 : LONGEST)) finish()
   }
   function finish() {
     const blocks = said, enough = voiced >= 10
@@ -49,11 +51,12 @@ const voice = (() => {
   let order = Promise.resolve()
   function write(blob) {                            // written down in the order you spoke
     waiting++
-    const text = fetchText(blob)
+    const text = fetchText(blob), to = calling
     order = order.then(() => text).then(t => {
       waiting--
       rest = 0
-      if (!t) { if (!$('text').value.trim()) spoke = false }
+      if (calling || to) { if (t && to) to.words(t) }
+      else if (!t) { if (!$('text').value.trim()) spoke = false }
       else if (/^(please )?mute( me| please| yourself| (the|my) (mic|microphone))?[.!]?$/i.test(t)) setMuted(true)
       else queue(t)
       show()
@@ -81,7 +84,7 @@ const voice = (() => {
     show()
   }, 100)
   function turn() {                                 // button to talk: one turn, then the microphone closes
-    if (!walkie || !ready || waiting) return
+    if (!walkie || calling || !ready || waiting) return
     if (spoke ? rest >= patience($('text').value || '.') : openFor >= NO_SHOW) setMuted(true)
   }
 
@@ -109,7 +112,7 @@ const voice = (() => {
     return /[\p{L}\p{N}]/u.test(t) ? t : ''
   }
   function say(agent, text) {
-    if (!available || !aloud || !ctx || hushed.has(agent)) return
+    if (!available || !aloud || !ctx || calling || hushed.has(agent)) return
     lineUp(agent, text)
   }
   function lineUp(agent, text, button) {
@@ -200,7 +203,25 @@ const voice = (() => {
     if (source) source.disconnect()
     stream = s; source = ctx.createMediaStreamSource(s); source.connect(worklet)
     if (old) old.getTracks().forEach(t => t.stop())
+    if (calling) calling.sound(s)
   }
+  // In a call, muting is quick and the microphone stays ready. Leaving closes it.
+  function hush(m) {
+    if (!calling || m === muted) return
+    if (m && hearing) finish()
+    muted = m; deafen()
+    if (stream) for (const t of stream.getTracks()) t.enabled = !m
+    show()
+  }
+  async function call(to) {
+    if (on) leave()
+    if (!navigator.mediaDevices) throw new Error('This page needs a secure (https) address to use the microphone.')
+    silence(); calling = to
+    try { await ears(); on = true; muted = false; deafen(); await open() } catch (e) { hangUp(); throw new Error(unheard(e)) }
+    show()
+    return stream
+  }
+  function hangUp() { if (calling) { if (hearing) finish(); calling = null; leave() } }
   async function setMuted(m) {
     if (!on || m === muted) return
     if (m && hearing) finish()                      // stopping in the middle of a sentence still counts as saying it
@@ -208,18 +229,21 @@ const voice = (() => {
     if (m) { const s = spoke; shut(); deafen(); spoke = s } else { if (walkie) cutIn(); deafen(); try { await open() } catch (e) { muted = true; refused(e) } }
     show()
   }
-  const refused = e => problem(e.name === 'NotAllowedError' ? new Error('The browser blocked the microphone. Allow it for this page, then try again.') : e)
+  const unheard = e => e.name === 'NotAllowedError' ? 'The browser blocked the microphone. Allow it for this page, then try again.' : e.name === 'NotFoundError' ? 'This device has no microphone.' : e.message
+  const refused = e => problem(new Error(unheard(e)))
   // Safari also stops sound with a state of its own, 'interrupted'.
   async function wake() { ctx ||= new AudioContext(); if (ctx.state !== 'running') await ctx.resume() }
+  async function ears() {
+    await wake()
+    if (worklet) return
+    await ctx.audioWorklet.addModule('/mic.js')
+    worklet = new AudioWorkletNode(ctx, 'mic', { numberOfOutputs: 0 })
+    worklet.port.onmessage = e => onBlock(e.data)
+  }
   async function join() {
     if (!navigator.mediaDevices) return problem(new Error('This page needs a secure (https) address to use the microphone.'))
     try {
-      await wake()
-      if (!worklet) {
-        await ctx.audioWorklet.addModule('/mic.js')
-        worklet = new AudioWorkletNode(ctx, 'mic', { numberOfOutputs: 0 })
-        worklet.port.onmessage = e => onBlock(e.data)
-      }
+      await ears()
       on = true; muted = walkie; deafen()
       if (!muted) await open()
     } catch (e) { on = false; shut(); refused(e) }
@@ -229,6 +253,7 @@ const voice = (() => {
 
   // ---- what you see ----
   function state() {
+    if (calling) return busyNow() ? 'Your agent is working' : ''
     if (hearing) return 'Hearing you'
     if (waiting) return 'Writing that down'
     if (playing) return 'Speaking'
@@ -239,10 +264,10 @@ const voice = (() => {
     return ready ? 'Listening' : 'Wait for the tone'
   }
   function show() {
-    $('voice').hidden = !available && !busyNow()
-    for (const id of ['mic', 'aloud']) $(id).hidden = !available
+    $('voice').hidden = calling ? !busyNow() : !available && !busyNow()
+    for (const id of ['mic', 'aloud']) $(id).hidden = !available || !!calling
     $('mic').textContent = on ? 'Leave voice' : 'Join voice'
-    $('mute').hidden = $('walkie').hidden = !on
+    $('mute').hidden = $('walkie').hidden = !on || !!calling
     $('mute').textContent = walkie ? (muted ? 'Talk' : 'Done') : muted ? 'Unmute' : 'Mute'
     $('mute').classList.toggle('primary', on && muted)
     $('walkie').textContent = `Button to talk: ${walkie ? 'on' : 'off'}`
@@ -267,8 +292,9 @@ const voice = (() => {
   }
   return {
     init, show, spoken: 0,
-    set available(v) { if (available && !v) leave(); available = v; document.body.classList.toggle('speaks', v); show() },
-    sayable, replay,
+    get available() { return available }, set available(v) { if (available && !v && !calling) leave(); available = v; document.body.classList.toggle('speaks', v); show() },
+    sayable, replay, call, hangUp, hush,
+    get talking() { return hearing }, get level() { return yours },
     sent() { queued = false; show() },
     silence,
     heard(e, live) {                                // something happened in the room

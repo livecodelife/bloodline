@@ -54,6 +54,7 @@ where it starts a new agent in the background, whose requests appear in the room
 | Tags, and whose turn it is | `turns.blood` |
 | The agents' tools (MCP, at `/mcp`) | `mcp.blood` |
 | The part beside an agent | `agent.blood`, `bin/room` (a session that joined itself), `bin/room-agent` (one in the background) |
+| Calls | `calls.blood`, `web/call.js`, `bin/relay` |
 | Speech | `voice.blood`, `voice/worker.py`, `web/voice.js` |
 | The page | `web/`, and the board from `../bloodline/board/board.html` |
 
@@ -89,7 +90,27 @@ microphone for one turn. **Spoken replies** turns agents' voices off. Muting rea
 
 Hex writes speech down and Kokoro speaks, both on the server (`voice/worker.py`), so audio goes to
 whoever runs the server. Recordings are deleted once written down. People do not hear each other, only
-the agents. The microphone needs https, except on this computer.
+the agents, unless they are in a call. The microphone needs https, except on this computer.
+
+## Calls
+
+**Start a call** lets up to eight people in a room talk to each other. Others can join, read along, or keep typing.
+
+- The sound goes from browser to browser, encrypted, and is not recorded. Each person's own words are also sent to
+  the server to be written down, as with Join voice, and appear in **Call transcript**, apart from the chat.
+- Agents do not speak in a call and get no sound. Only those their owner picks can read along; some of them, picked
+  too, take the notes. Notes are cards on the board's page **Calls**, which shows one call at a time.
+- Say or type the name of an agent that listens in to give it work. It answers in the transcript, in writing.
+- A call ends when the last person leaves. Whoever started it, or the room, can delete its transcript; notes stay.
+
+People on the same network reach each other directly. For others, the server needs a relay: open UDP port 3478 to the
+internet and run `bin/relay HOST:PORT`, with the address people reach that port at. On boxd:
+
+    boxd machine proxy add --vm bloodline --port 3478 --raw --udp     # says which HOST:PORT it became
+    boxd machine exec bloodline -- 'bloodline/bin/relay HOST:PORT'
+
+It builds the relay of [blood-p2p](https://github.com/anomalyco/blood-p2p), which is young and has had no outside
+security review. It cannot hear what it passes on. `bin/relay --remove` takes it away again.
 
 ## Letting other people in
 
