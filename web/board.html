@@ -26,6 +26,7 @@
   button:hover, button:focus-visible { color:var(--text); background:var(--line); outline:none }
   .card { background:var(--card); border:1px solid var(--line); border-radius:12px; margin-bottom:12px; overflow:hidden }
   .card h2 { display:flex; justify-content:space-between; align-items:center; margin:0; padding:8px 8px 0 14px; font-size:13px; font-weight:600 }
+  video { display:block; width:100%; max-height:70vh; margin-top:8px; background:#000 } video[hidden] { display:none } .card.wide video { flex:1; min-height:0; max-height:none; margin:0 } .getting { margin:0; padding:10px 14px 14px; color:var(--muted) }
   iframe { display:block; width:100%; height:40px; border:0 }
   .card.wide { position:fixed; inset:0; z-index:2; margin:0; border:0; border-radius:0; display:flex; flex-direction:column; background:var(--bg) }
   .card.wide h2 { padding:10px 12px 10px 18px; font-size:15px; border-bottom:1px solid var(--line) } .card.wide iframe { flex:1; height:auto !important }
@@ -188,17 +189,18 @@
       const want = new Set(cards.map(c => c.id))
       for (const [id, s] of shown) if (!want.has(id)) { if (wide === id) widen(null); s.el.remove(); shown.delete(id) }
       cards.forEach((c, i) => {
-        let s = shown.get(c.id); const now = JSON.stringify([c.kind, c.content])
+        let s = shown.get(c.id); const now = JSON.stringify([c.kind, c.content]), film = c.kind === 'video'
+        if (s && s.film !== film) { s.el.remove(); shown.delete(c.id); if (wide === c.id) widen(null); s = null }
         if (!s) {
           const el = document.createElement('section'); el.className = 'card'
-          const h = document.createElement('h2'), name = document.createElement('span'), w = document.createElement('button'), x = document.createElement('button'), m = document.createElement('select'), f = document.createElement('iframe')
+          const h = document.createElement('h2'), name = document.createElement('span'), w = document.createElement('button'), x = document.createElement('button'), m = document.createElement('select'), f = document.createElement(film ? 'video' : 'iframe')
           w.innerHTML = WIDE; w.className = 'widen'; w.title = 'Fill the window'; w.setAttribute('aria-label', w.title); w.onclick = () => widen(wide === c.id ? null : c.id)
           x.textContent = '×'; x.onclick = () => board.onremove(c.id)
           m.onchange = () => { const to = m.value; m.selectedIndex = 0; change('move', { page: '', to, id: c.id }) }
-          f.setAttribute('sandbox', 'allow-scripts')
-          h.append(name, m, w, x); el.append(h, f); s = {el, name, w, x, f, h, m}; shown.set(c.id, s); heights.observe(el)
+          if (film) { f.controls = f.playsInline = true; f.preload = 'metadata'; f.hidden = true } else f.setAttribute('sandbox', 'allow-scripts')
+          h.append(name, m, w, x); el.append(h, f); s = {el, name, w, x, f, h, m, film}; shown.set(c.id, s); heights.observe(el)
         }
-        if (known && c.page !== page && s.now !== now && !(c.kind === 'image' && s.card?.content === '')) news.add(c.page)
+        if (known && c.page !== page && s.now !== now && !((c.kind === 'image' || film) && s.card?.content === '')) news.add(c.page)
         const places = JSON.stringify([pages, c.page])
         if (s.places !== places) {
           s.places = places; s.m.hidden = pages.length < 2; s.m.title = 'Move to another page'
@@ -206,11 +208,22 @@
         }
         s.card = c; s.m.setAttribute('aria-label', `Move ${c.title}`); s.name.textContent = c.title; s.x.setAttribute('aria-label', `Remove ${c.title}`); s.f.title = c.title
         if (box.children[i] !== s.el) box.insertBefore(s.el, box.children[i] || null)
-        if (s.now !== now) { s.now = now; s.f.srcdoc = frame(c) }     // cards that did not change keep running
+        if (s.now !== now) {                                          // cards that did not change keep running
+          s.now = now
+          if (film) reel(s, c.content); else s.f.srcdoc = frame(c)
+        }
       })
       for (const n of news) if (!pages.includes(n)) news.delete(n)
       news.delete(page); known = !!names; paint()
     },
+  }
+  // A video is a plain file, so it plays on the board itself. Its words, if it could not be shown, are ours.
+  function reel(s, src) {
+    const say = text => { s.el.querySelector('.getting')?.remove(); if (text) { const p = document.createElement('p'); p.className = 'getting'; p.textContent = text; s.el.append(p) } }
+    const good = /^(blob:|data:video\/(mp4|webm);base64,)/.test(src)
+    s.f.hidden = !good; say(good ? '' : 'Getting the video…')
+    s.f.onerror = () => { s.f.hidden = true; say('This browser cannot play that video.') }
+    if (good) s.f.src = src; else s.f.removeAttribute('src')
   }
   document.getElementById('hide').onclick = () => board.onhide()
   $('add').onclick = () => tools('add')

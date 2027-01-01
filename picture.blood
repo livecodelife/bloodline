@@ -1,14 +1,16 @@
-/// Pictures on the board. An agent's tool call can't carry a file, so it gets a command to send the file with: an
-/// address that works once, for a few minutes, and only for that card.
-///   put-CODE   a picture that is expected, and for which card
-///   pic-ID     a picture; the card's content is `picture:ID:TYPE`
+/// Pictures and videos on the board. An agent's tool call can't carry a file, so it gets a command to send the file
+/// with: an address that works once, for a few minutes, and only for that card.
+///   put-CODE   a file that is expected, and for which card
+///   pic-ID     the file; the card's content is `picture:ID:TYPE` or `video:ID:TYPE`
 namespace rooms
 
 const MOST_PICTURE: u64 = 6_000_000
+const MOST_VIDEO: u64 = 30_000_000
+priv const MOST_VIDEOS: u64 = 6
 const PUT_MS: i64 = 600_000
 
 @derive(std.Json)
-struct Expected { id: str, title: str, @std.Json(default) page: str, agent: str, until: i64 }
+struct Expected { id: str, title: str, @std.Json(default) page: str, agent: str, until: i64, @std.Json(default) video: bool }
 
 /// What kind of picture the bytes are, whatever the file was called. Empty if none we show.
 fn picture_type(b: [u8]) -> str {
@@ -22,6 +24,21 @@ fn picture_type(b: [u8]) -> str {
     ""
 }
 
+/// The same for a video.
+fn video_type(b: [u8]) -> str {
+    if b.len() < 16 { return "" }
+    if b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p' { return "video/mp4" }
+    if b[0] == 0x1A && b[1] == 0x45 && b[2] == 0xDF && b[3] == 0xA3 { return "video/webm" }
+    ""
+}
+
+priv fn videos(b: Board, but: str) -> u64 {
+    let n: u64 = 0
+    for k in b.cards { if k.kind == "video" && k.id != but { n += 1 } }
+    n
+}
+priv const FULL: str = "The board already has ${MOST_VIDEOS} videos, which is the most. Remove one first."
+
 /// In single quotes for a shell.
 priv fn quoted(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
 
@@ -29,10 +46,12 @@ priv fn quoted(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
 fn picture_wanted(c: Caller, origin: str, move x: Expected, path: str) -> Reply needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
     let b = board(c.room)?
     for k in b.cards { if k.id == x.id && k.owner != c.who.owner { return wrong("${k.by} already has a card called ${x.id}. Use another id.") } }
+    if x.video && videos(b, x.id) >= MOST_VIDEOS { return wrong(FULL.clone()) }
     sweep(c.room, b)
     let code = secret(16)?
     save(c.room, "put-${code}", x)?
-    let file = if path.is_empty() || path.contains("\n") { "/path/to/picture.png" } else { path }
+    let file = if path.is_empty() || path.contains("\n") { if x.video { "/path/to/video.mp4" } else { "/path/to/picture.png" } } else { path }
+    if x.video { return fine("Not there yet. Send the video with this command, within ten minutes:\n\ncurl -fsS -T ${quoted(file)} '${origin}/put/${c.room}/${code}'\n\nEveryone in the room will see it. MP4 (H.264 with AAC plays everywhere) or WebM, up to 30 MB.") }
     fine("Not there yet. Send the picture with this command, within ten minutes:\n\ncurl -fsS -T ${quoted(file)} '${origin}/put/${c.room}/${code}'\n\nEveryone in the room will see it. PNG, JPEG, GIF, WebP or SVG, up to 6 MB.")
 }
 
@@ -43,13 +62,14 @@ fn take_picture(room: str, code: str, body: [u8]) -> http.Response needs { std.s
     let x = match load<Expected>(room, "put-${code}")? { .Some(x) => x, .None => return http.Response.text(404, gone) }
     if x.until < now_ms() { return http.Response.text(404, gone) }
     let who = match find(members(room)?, x.agent) { .Some(m) => m, .None => return http.Response.text(404, gone) }
-    if body.len() > MOST_PICTURE { return http.Response.text(413, "That picture is over 6 MB.\n") }
-    let kind = picture_type(body)
-    if kind.is_empty() { return http.Response.text(415, "That is not a PNG, JPEG, GIF, WebP or SVG.\n") }
+    if body.len() > (if x.video { MOST_VIDEO } else { MOST_PICTURE }) { return http.Response.text(413, if x.video { "That video is over 30 MB.\n" } else { "That picture is over 6 MB.\n" }) }
+    let kind = if x.video { video_type(body) } else { picture_type(body) }
+    if kind.is_empty() { return http.Response.text(415, if x.video { "That is not an MP4 or WebM.\n" } else { "That is not a PNG, JPEG, GIF, WebP or SVG.\n" }) }
+    if x.video && videos(board(room)?, x.id) >= MOST_VIDEOS { return http.Response.text(409, "${FULL}\n") }
     std.sys.Fs.remove(at(room, "put-${code}"))?
     let id = secret(16)?
     std.sys.Fs.write_atomic(at(room, "pic-${id}"), body)?
-    let why = place(room, Card { id: x.id.clone(), title: x.title.clone(), kind: "image", content: "picture:${id}:${kind}", owner: who.owner.clone(), by: who.name.clone(), page: x.page.clone(), asked: "" })?
+    let why = place(room, Card { id: x.id.clone(), title: x.title.clone(), kind: if x.video { "video" } else { "image" }, content: "${if x.video { "video" } else { "picture" }}:${id}:${kind}", owner: who.owner.clone(), by: who.name.clone(), page: x.page.clone(), asked: "" })?
     if !why.is_empty() { std.sys.Fs.remove(at(room, "pic-${id}"))?; return http.Response.text(409, "${why}\n") }
     record(room, event("board", who, ""))?
     http.Response.text(200, "On the board.\n")
@@ -68,7 +88,7 @@ fn sweep(room: str, b: Board) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
         if f.name.starts_with("put-") && !fresh(at(room, f.name), PUT_MS) { std.sys.Fs.remove(at(room, f.name)) ?? () }
         if !f.name.starts_with("pic-") { continue }
         let used = false
-        for k in b.cards { if k.content.starts_with("picture:${f.name.replace("pic-", "")}:") { used = true } }
+        for k in b.cards { if (k.kind == "image" || k.kind == "video") && k.content.contains(":${f.name.replace("pic-", "")}:") { used = true } }
         if !used { std.sys.Fs.remove(at(room, f.name)) ?? () }
     }
 }
@@ -78,6 +98,7 @@ test "a picture is known by its bytes" {
     assert picture_type(std.bytes.of_str("<?xml version=\"1.0\"?><svg></svg>")) == "image/svg+xml"
     assert picture_type(std.bytes.of_str("<html><script>alert(1)</script>")) == ""
     assert picture_type(std.bytes.of_str("RIFF0000WAVEfmt 0000")) == ""
+    assert video_type(std.bytes.of_str("0000ftypisom00000000")) == "video/mp4" && video_type(std.bytes.of_str("<html><body>hello</body>")).is_empty()
 }
 
 test "a path cannot break out of its quotes" {

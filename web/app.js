@@ -280,7 +280,7 @@ function draw() {
   if (!b.began) { b.began = true; b.show(localStorage.getItem('page:' + ROOM) || '') }
   b.onwide = on => board.classList.toggle('wide', on)
   b.onsend = clicked
-  b.set({ cards: cards.map(c => ({ ...c, title: `${c.title} · ${c.by}`, content: c.kind === 'image' ? picture(c.content) : c.content })), pages })
+  b.set({ cards: cards.map(c => ({ ...c, title: `${c.title} · ${c.by}`, content: c.kind === 'image' ? picture(c.content) : c.kind === 'video' ? film(c.content) : c.content })), pages })
 }
 // A card's words were written by an agent, so what it sends says that it was a click. Your own agent hears it at
 // once. From someone else's card it only goes in the box, for you to read and send.
@@ -307,9 +307,21 @@ function picture(content) {
   }
   return pictures.get(id)
 }
+// A video plays from memory, as an address that only this page can use. It is let go once no card shows it.
+const films = new Map()
+function film(content) {
+  const [, id, type] = content.match(/^video:([0-9a-f]{32}):(video\/(?:mp4|webm))$/) || []
+  if (!id) return ''
+  if (!films.has(id)) {
+    films.set(id, '')
+    api('picture/' + id).then(r => r.blob()).then(b => { films.set(id, URL.createObjectURL(new Blob([b], { type }))); draw() }).catch(() => films.delete(id))
+  }
+  return films.get(id)
+}
 board.addEventListener('load', draw)
 async function readBoard() {
   ({ cards, pages } = await (await api('board')).json())
+  for (const [id, url] of films) if (url && !cards.some(c => c.content.startsWith(`video:${id}:`))) { URL.revokeObjectURL(url); films.delete(id) }
   if (cards.length && !opened) { opened = true; if (view.lead === 'talk') view.open = innerWidth > 1000 }
   arrange(); draw()
 }
