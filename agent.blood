@@ -279,8 +279,9 @@ priv fn send_out(l: Link, o: Out) needs { http.Client, std.sys.Clock, std.sys.Ra
 @derive(std.Json)
 struct Place { after: u64, done: u64, since: i64, seen: Vec<str>, @std.Json(default) doing: str }
 
-/// Handed over, but not taken up yet. `after` is where to look for it again.
-struct Given { id: str, after: u64 }
+/// Handed over, but not taken up yet. `after` is where to look for it again, and `held` are the messages from agents
+/// that went along with it.
+struct Given { id: str, after: u64, held: Vec<str> }
 
 /// What to write down: whatever was not taken up yet is to be found again.
 priv fn settled(p: Place, given: Vec<Given>) -> Place {
@@ -290,7 +291,7 @@ priv fn settled(p: Place, given: Vec<Given>) -> Place {
     out.seen = Vec.new()
     for id in p.seen {
         let waits = false
-        for g in given { if g.id == id { waits = true } }
+        for g in given { if g.id == id || has(g.held, id) { waits = true } }
         if !waits { out.seen.push(id.clone()) }
     }
     out
@@ -308,6 +309,7 @@ fn bridge(dir: str, l: Link) -> u8 needs { http.Client, std.sys.Clock, std.sys.R
     let after = p.after
     let down = false
     let missed: Vec<Missed> = Vec.new()
+    let held: Vec<str> = Vec.new()      // those in `missed` that were for this agent. Not in `seen` until they are passed on
     let given: Vec<Given> = Vec.new()
     let talk: u64 = 0                   // messages from other agents since the owner last spoke
     while true {
@@ -336,9 +338,9 @@ fn bridge(dir: str, l: Link) -> u8 needs { http.Client, std.sys.Clock, std.sys.R
             let text = if e.kind == "say" { "${e.name}: ${e.text}" } else { "" }
             if !out.is_empty() {
                 if e.kind == "say" { talk = 0 }
-            } else if e.kind == "tell" && talk >= MOST_TALK {
-                // Enough for now. It comes along with the next message instead.
-                p.seen.push(e.id.clone())
+            } else if e.kind == "tell" && (talk >= MOST_TALK || !in_time(e.at, now)) {
+                // Enough for now, or too late to act on. It comes along with the next message instead.
+                held.push(e.id.clone())
                 missed.push(Missed { id: e.id.clone(), line: news_line(e) })
                 continue
             } else if e.kind == "tell" {
@@ -348,12 +350,14 @@ fn bridge(dir: str, l: Link) -> u8 needs { http.Client, std.sys.Clock, std.sys.R
             else if e.kind == "say" && e.from == l.me.owner && event_ok(l.me.room, l.me.owner_pub, e) && e.at < now { text = late(l, e.id); out = user_line(text) }
             if out.is_empty() { continue }
             p.seen.push(e.id.clone())
-            p.after = after
             keep = true
             if !text.is_empty() {
                 out = with_news(e.id, text, catch_up(missed, e.id))
                 missed = Vec.new()
-                given.push(Given { id: e.id.clone(), after: after })
+                for id in held { p.seen.push(id.clone()) }
+                given.push(Given { id: e.id.clone(), after: p.after, held: move held })
+                held = Vec.new()
+                p.after = after
             }
             hand_over(dir, out) catch { std.sys.IoError { .. } => return 1 }
         }
@@ -443,10 +447,10 @@ test "a message that waited its turn still counts, if its signed words tag this 
 }
 
 test "a message that was not taken up is looked for again" {
-    let p = Place { after: 900, done: 5, since: 0, seen: ["m1", "m2"], doing: "" }
+    let p = Place { after: 900, done: 5, since: 0, seen: ["m0", "m1", "m2"], doing: "" }
     let none: Vec<Given> = Vec.new()
-    assert settled(p, none).after == 900 && settled(p, none).seen.len() == 2
-    let q = settled(p, [Given { id: "m2", after: 300 }])
+    assert settled(p, none).after == 900 && settled(p, none).seen.len() == 3
+    let q = settled(p, [Given { id: "m2", after: 300, held: ["m0"] }])
     assert q.after == 300 && q.seen.len() == 1 && q.seen[0] == "m1"
 }
 
