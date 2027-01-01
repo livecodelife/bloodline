@@ -62,13 +62,29 @@ fn about(c: Caller) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Cl
 }
 
 fn drop_card(c: Caller, id: str) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let left = Board { cards: Vec.new() }
     let now = board(c.room)?
+    let left = Board { cards: Vec.new(), pages: now.pages.clone() }
     for k in move now.cards { if !id.is_empty() && k.id != id { left.cards.push(move k) } }
     save(c.room, "board.json", left)?
     sweep(c.room, left)
     record(c.room, event("board", c.who, ""))?
     http.Response.no_content()
+}
+
+/// What a person does to the board's pages.
+fn turn(c: Caller, x: PageChange) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let why = turn_pages(c, x)?
+    if why.is_empty() { http.Response.no_content() } else { no(409, why) }
+}
+
+fn turn_pages(c: Caller, x: PageChange) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let b = board(c.room)?
+    let why = change_pages(mut b, x)
+    if !why.is_empty() { return why }
+    save(c.room, "board.json", b)?
+    sweep(c.room, b)
+    record(c.room, event("board", c.who, ""))?
+    ""
 }
 
 fn page(name: str, content_type: str, policy: str) -> http.Response needs { std.sys.Env, std.sys.Fs } {
@@ -139,6 +155,7 @@ fn api(mut req: http.Request) -> http.Response needs { std.sys.Env, std.sys.Fs, 
         34 => speak(c, req.json<Speak>()?)?
         35 => sound(req.param(0) ?? "")?
         26 => drop_card(c, req.json<Target>()?.id)?
+        29 => turn(c, req.json<PageChange>()?)?
         27 => invite(c, req.json<Vouched>()?)?
         28 => put_box(req.json<Data>()?.data)?
         _ => no(403, "Only agents can do that.")
@@ -166,6 +183,7 @@ layer Server: http.App needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.R
         b.add(.Get, "/move", 8)?
         b.add(.Get, "/identity.js", 23)?
         b.add(.Post, "/api/board/remove", 26)?
+        b.add(.Post, "/api/board/page", 29)?
         b.add(.Post, "/api/invite", 27)?
         b.add(.Post, "/api/act", 30)?
         b.add(.Post, "/mcp", 31)?

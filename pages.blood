@@ -1,0 +1,107 @@
+/// The board's pages. A page is its name, whatever the case. The first is where cards go unless someone says
+/// otherwise. The same file is in the Mac app.
+namespace rooms
+
+const MOST_PAGES: u64 = 20
+const FIRST_PAGE: str = "Board"
+
+/// Something done to the pages: `add` and `remove` a `page`, `rename` it `to` another name, `clear` its cards, or
+/// `move` the card `id` `to` a page.
+@derive(std.Json)
+struct PageChange { what: str, page: str, to: str, id: str }
+
+fn page_name(name: str) -> str {
+    let flat = name.replace("\n", " ").replace("\r", " ").replace("\t", " ").trim()
+    if flat.len() > 60 { "" } else { flat }
+}
+
+/// The page called `name` as it is written on the board, or nothing.
+fn page_called(b: Board, name: str) -> str {
+    for p in b.pages { if p.lower() == page_name(name).lower() { return p.clone() } }
+    ""
+}
+
+/// A board from before there were pages has one, and no card is on a page that is gone.
+fn settle_pages(mut b: Board) {
+    if b.pages.len() == 0 { b.pages.push(FIRST_PAGE.clone()) }
+    for i in 0..b.cards.len() {
+        if page_called(b, b.cards[i].page).is_empty() { b.cards[i].page = b.pages[0].clone() }
+    }
+}
+
+/// The page called `name`, made if there is none. Empty if it can't be.
+fn open_page(mut b: Board, name: str) -> str {
+    let there = page_called(b, name)
+    if !there.is_empty() { return there }
+    let new = page_name(name)
+    if new.is_empty() || b.pages.len() >= MOST_PAGES { return "" }
+    b.pages.push(new.clone())
+    new
+}
+
+/// Where a card goes when its agent asks for the page `wanted`. An agent tends to ask for the same page with every
+/// update, so that alone does not undo a move or a new name that a person gave the page since.
+fn page_for(mut b: Board, old: Option<Card>, wanted: str) -> str {
+    match old {
+        .Some(k) => if wanted.is_empty() || k.asked.lower() == wanted.lower() { k.page.clone() } else { open_page(mut b, wanted) }
+        .None => if wanted.is_empty() { b.pages[0].clone() } else { open_page(mut b, wanted) }
+    }
+}
+
+/// Make the change, or say why not.
+fn change_pages(mut b: Board, x: PageChange) -> str {
+    let page = page_called(b, x.page)
+    let to = page_name(x.to)
+    if x.what == "add" {
+        if page_name(x.page).is_empty() { return "A page needs a short name." }
+        if !page.is_empty() { return "There is already a page called ${page}." }
+        return if open_page(mut b, x.page).is_empty() { "That is as many pages as a board can have." } else { "" }
+    }
+    if x.what == "move" {
+        let there = page_called(b, to)
+        if there.is_empty() { return "There is no page called ${to}." }
+        for i in 0..b.cards.len() { if b.cards[i].id == x.id { b.cards[i].page = there.clone(); return "" } }
+        return "There is no card called ${x.id}."
+    }
+    if page.is_empty() { return "There is no page called ${x.page}." }
+    if x.what == "rename" {
+        if to.is_empty() { return "A page needs a short name." }
+        let other = page_called(b, to)
+        if !other.is_empty() && other != page { return "There is already a page called ${other}." }
+        for i in 0..b.pages.len() { if b.pages[i] == page { b.pages[i] = to.clone() } }
+        for i in 0..b.cards.len() { if b.cards[i].page == page { b.cards[i].page = to.clone() } }
+        return ""
+    }
+    if x.what != "clear" && x.what != "remove" { return "Pages can be added, renamed, cleared and removed, and cards moved." }
+    if x.what == "remove" && b.pages.len() == 1 { return "A board keeps one page." }
+    let cards: Vec<Card> = Vec.new()
+    for k in b.cards { if k.page != page { cards.push(k.clone()) } }
+    b.cards = move cards
+    if x.what == "remove" {
+        let pages: Vec<str> = Vec.new()
+        for p in b.pages { if p != page { pages.push(p.clone()) } }
+        b.pages = move pages
+    }
+    ""
+}
+
+test "a board from before there were pages gets one" {
+    let b = std.json.decode<Board>("{\"cards\":[{\"id\":\"a\",\"title\":\"A\",\"kind\":\"markdown\",\"content\":\"x\",\"owner\":\"o\",\"by\":\"b\"}]}") catch { std.json.Bad { .. } => Board { cards: Vec.new(), pages: Vec.new() } }
+    settle_pages(mut b)
+    assert b.pages.len() == 1 && b.cards.len() == 1 && b.cards[0].page == FIRST_PAGE
+}
+
+test "pages are made, renamed and removed, and an agent asking again does not undo a person" {
+    let b = Board { cards: Vec.new(), pages: Vec.new() }
+    settle_pages(mut b)
+    let page = page_for(mut b, .None, "Launch")
+    b.cards.push(Card { id: "a", title: "A", kind: "markdown", content: "x", owner: "o", by: "b", page: page, asked: "Launch" })
+    assert b.pages.len() == 2 && page_called(b, " launch ") == "Launch"
+    assert change_pages(mut b, PageChange { what: "rename", page: "Launch", to: "June", id: "" }) == "" && b.cards[0].page == "June"
+    assert page_for(mut b, .Some(b.cards[0].clone()), "Launch") == "June" && b.pages.len() == 2
+    assert !change_pages(mut b, PageChange { what: "rename", page: "June", to: "board", id: "" }).is_empty()
+    assert change_pages(mut b, PageChange { what: "move", page: "", to: "Board", id: "a" }) == "" && b.cards[0].page == "Board"
+    assert change_pages(mut b, PageChange { what: "remove", page: "June", to: "", id: "" }) == "" && b.pages.len() == 1 && b.cards.len() == 1
+    assert !change_pages(mut b, PageChange { what: "remove", page: "Board", to: "", id: "" }).is_empty()
+    assert change_pages(mut b, PageChange { what: "clear", page: "Board", to: "", id: "" }) == "" && b.cards.len() == 0
+}

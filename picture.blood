@@ -8,7 +8,7 @@ const MOST_PICTURE: u64 = 6_000_000
 const PUT_MS: i64 = 600_000
 
 @derive(std.Json)
-struct Expected { id: str, title: str, agent: str, until: i64 }
+struct Expected { id: str, title: str, @std.Json(default) page: str, agent: str, until: i64 }
 
 /// What kind of picture the bytes are, whatever the file was called. Empty if none we show.
 fn picture_type(b: [u8]) -> str {
@@ -49,7 +49,7 @@ fn take_picture(room: str, code: str, body: [u8]) -> http.Response needs { std.s
     std.sys.Fs.remove(at(room, "put-${code}"))?
     let id = secret(16)?
     std.sys.Fs.write_atomic(at(room, "pic-${id}"), body)?
-    let why = place(room, Card { id: x.id.clone(), title: x.title.clone(), kind: "image", content: "picture:${id}:${kind}", owner: who.owner.clone(), by: who.name.clone() })?
+    let why = place(room, Card { id: x.id.clone(), title: x.title.clone(), kind: "image", content: "picture:${id}:${kind}", owner: who.owner.clone(), by: who.name.clone(), page: x.page.clone(), asked: "" })?
     if !why.is_empty() { std.sys.Fs.remove(at(room, "pic-${id}"))?; return http.Response.text(409, "${why}\n") }
     record(room, event("board", who, ""))?
     http.Response.text(200, "On the board.\n")

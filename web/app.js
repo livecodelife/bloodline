@@ -157,7 +157,7 @@ function settle(match) { for (const [id, a] of asks) if (match(id, a)) { a.box.r
 
 // ---- the board ----
 const board = $('board')
-let cards = [], opened = false
+let cards = [], pages = [], opened = false
 // One of the two is the main view, and the other slides in from the right. With the conversation away, requests,
 // voice and anything waiting in the message box stay in a strip under the board.
 const view = { lead: localStorage.getItem('view:lead') || 'board', open: localStorage.getItem('view:open') !== 'off', unread: 0 }
@@ -178,13 +178,16 @@ function arrange(change = {}) {
 function slide(open) { localStorage.setItem('view:open', open ? 'on' : 'off'); arrange({ open }) }
 function draw() {
   const b = board.contentWindow.board
-  if (!b) return
+  if (!b || !pages.length) return
   b.onhide = () => slide(false)
   b.lead(view.lead === 'board')
   b.onremove = id => api('board/remove', { id }).catch(problem)
+  b.onpages = change => api('board/page', change).catch(problem)
+  b.onpage = name => localStorage.setItem('page:' + ROOM, name)
+  if (!b.began) { b.began = true; b.show(localStorage.getItem('page:' + ROOM) || '') }
   b.onwide = on => board.classList.toggle('wide', on)
   b.onsend = clicked
-  b.set({ cards: cards.map(c => ({ ...c, title: `${c.title} · ${c.by}`, content: c.kind === 'image' ? picture(c.content) : c.content })) })
+  b.set({ cards: cards.map(c => ({ ...c, title: `${c.title} · ${c.by}`, content: c.kind === 'image' ? picture(c.content) : c.content })), pages })
 }
 // A card's words were written by an agent, so what it sends says that it was a click. Your own agent hears it at
 // once. From someone else's card it only goes in the box, for you to read and send.
@@ -212,7 +215,7 @@ function picture(content) {
 }
 board.addEventListener('load', draw)
 async function readBoard() {
-  cards = (await (await api('board')).json()).cards
+  ({ cards, pages } = await (await api('board')).json())
   if (cards.length && !opened) { opened = true; if (view.lead === 'talk') view.open = innerWidth > 1000 }
   arrange(); draw()
 }

@@ -86,10 +86,17 @@ async function main() {
     await act(ana, 'agree', sam.pub, 'no'); ok('either owner can take it back', (await act(atlas, 'tell', nova.id, 'x')).code === 403 && (await act(nova, 'tell', atlas.id, 'x')).code === 403)
     const twin = await agent(sam, 'Twin'); ok("your own agents may talk", (await act(atlas, 'tell', twin.id, 'hi')).code === 204)
     // The board and tools
-    ok('tools are listed', (await go('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' }, atlas.token)).result.tools.length === 6)
+    ok('tools are listed', (await go('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' }, atlas.token)).result.tools.length === 7)
     ok('a card goes up for everyone', !(await tool(atlas, 'put_card', { id: 'plan', title: 'Plan', kind: 'markdown', content: '- one' })).isError && (await go('/api/board', undefined, ana.token)).cards[0].by === 'Atlas')
     ok("another's agent can't change it", (await tool(nova, 'put_card', { id: 'plan', title: 'x', kind: 'markdown', content: 'x' })).isError && (await tool(nova, 'remove_card', { id: 'plan' })).isError)
     ok('a person can remove any card', (await go('/api/board/remove', { id: 'plan' }, ana.token)).code === 204 && (await go('/api/board', undefined, sam.token)).cards.length === 0)
+    const turn = (x, who = ana) => go('/api/board/page', { what: '', page: '', to: '', id: '', ...x }, who.token), pages = async () => (await go('/api/board', undefined, sam.token))
+    const card = { id: 'draft', title: 'Draft', kind: 'markdown', content: 'x', page: 'Design' }
+    ok('a card can make its page', (await tool(atlas, 'put_card', card)).content[0].text.includes('Design') && (await pages()).pages.join() === 'Board,Design')
+    ok('a person can rename it', (await turn({ what: 'rename', page: 'Design', to: 'Looks' })).code === 204 && (await pages()).cards[0].page === 'Looks')
+    await tool(atlas, 'put_card', card); ok('and an update from the agent leaves that alone', (await pages()).pages.join() === 'Board,Looks')
+    ok("another's agent can't remove a page with your cards", (await tool(nova, 'edit_pages', { what: 'remove', page: 'Looks' })).isError && (await tool(nova, 'edit_pages', { what: 'move', id: 'draft', to: 'Board' })).isError)
+    ok('a name is used once, and one page stays', (await turn({ what: 'add', page: 'looks' })).code === 409 && (await turn({ what: 'remove', page: 'Looks' })).code === 204 && (await turn({ what: 'remove', page: 'Board' })).code === 409 && (await pages()).cards.length === 0)
     const room = (await tool(nova, 'read_room')).content[0].text; ok('agents can read the room', room.includes('Sam: what is left?') && !room.includes('rm x'))
     const again = await agent(sam, 'Atlas'); ok('an agent coming back keeps its place', again.id === atlas.id && (await go('/api/room', undefined, atlas.token)).code === 401)
     // Another device

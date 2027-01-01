@@ -4,7 +4,7 @@
 ///   invites.json   agents' keys that their owners vouch for, waiting to connect
 ///   agreements.json, pause.json   whose agents may talk to whose, and whether they may at all
 ///   events.jsonl   everything that happened, oldest first
-///   board.json     the cards
+///   board.json     the cards, and the pages they are on (see pages.blood)
 ///   pic-*, put-*   pictures on cards, and ones on their way (see picture.blood)
 /// One server process owns the folder and answers one request at a time, so nothing is locked.
 namespace rooms
@@ -42,16 +42,17 @@ struct Event {
     sig: str
 }
 
+/// `asked` is the page its agent last asked for.
 @derive(std.Json)
-struct Card { id: str, title: str, kind: str, content: str, owner: str, by: str }
+struct Card { id: str, title: str, kind: str, content: str, owner: str, by: str, @std.Json(default) page: str, @std.Json(default) asked: str }
 
 @derive(std.Json)
-struct Board { cards: Vec<Card> }
+struct Board { cards: Vec<Card>, @std.Json(default) pages: Vec<str> }
 
 @derive(Copy, std.Json)
 struct Tries { wrong: u64, since: i64 }
 
-const MOST_CARDS: u64 = 40
+const MOST_CARDS: u64 = 80
 const MOST_BYTES: u64 = 400_000
 const MOST_PEOPLE: u64 = 60
 const MOST_CHUNK: u64 = 524_288
@@ -96,7 +97,9 @@ fn members(room: str) -> Members needs { std.sys.Env, std.sys.Fs } fails { std.s
 }
 
 fn board(room: str) -> Board needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
-    match load<Board>(room, "board.json")? { .Some(b) => b, .None => Board { cards: Vec.new() } }
+    let b = match load<Board>(room, "board.json")? { .Some(b) => b, .None => Board { cards: Vec.new(), pages: Vec.new() } }
+    settle_pages(mut b)
+    b
 }
 
 fn invites(room: str) -> Invites needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
