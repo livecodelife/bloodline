@@ -145,6 +145,7 @@ async function main() {
     await go('/api/board/page', { what: 'remove', page: 'Calls', to: '', id: '' }, sam.token)
     // The board and tools
     ok('tools are listed', (await go('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' }, atlas.token)).result.tools.length === 10)
+    ok('agents are told how to get what designs and films need, and to ask first', /making\.md.*Only when your owner agrees.*bin\/install-tools/.test((await go('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' }, atlas.token)).result.tools.find(t => t.name === 'put_card').description))
     ok('a card goes up for everyone', !(await tool(atlas, 'put_card', { id: 'plan', title: 'Plan', kind: 'markdown', content: '- one' })).isError && (await go('/api/board', undefined, ana.token)).cards[0].by === 'Atlas')
     ok("another's agent can't change it", (await tool(nova, 'put_card', { id: 'plan', title: 'x', kind: 'markdown', content: 'x' })).isError && (await tool(nova, 'remove_card', { id: 'plan' })).isError)
     ok('a person can remove any card', (await go('/api/board/remove', { id: 'plan' }, ana.token)).code === 204 && (await go('/api/board', undefined, sam.token)).cards.length === 0)
