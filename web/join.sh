@@ -1,21 +1,24 @@
 #!/bin/bash
-# Bring a Claude Code agent on this computer into a Bloodline room.
-#   curl -fsSL https://SERVER/join.sh | bash -s -- 'LINK' [folder] [--name NAME] [--open] [--fresh]
-# Run by a Claude Code session, that session itself joins: this prints how it follows the room and answers there.
-# From a terminal, or with --fresh, a new agent joins and runs in the background.
+# Bring an agent on this computer into a Bloodline room.
+#   curl -fsSL https://SERVER/join.sh | bash -s -- 'LINK' [folder] [--name NAME] [--open] [--here | --fresh]
+# Run by the session of a coding agent, that session itself joins: this prints how it follows the room and answers there.
+# From a terminal, or with --fresh, a new Claude Code agent joins and runs in the background.
+# --here says that an agent runs this. Without it only Claude Code is recognised.
 # It puts a small connector in ~/.bloodline.
 set -euo pipefail
 umask 077
 main() {
-  local LINK="${1:-}" FRESH="" HERE="" ARGS=() ORIGIN KIND HOME_DIR="$HOME/.bloodline" LOG PID
+  local LINK="${1:-}" FRESH="" HERE="" BY_AGENT="" ARGS=() ORIGIN KIND HOME_DIR="$HOME/.bloodline" LOG PID
   ORIGIN="${LINK%%/r/*}"
   case "$ORIGIN" in
     https://*|http://localhost:*|http://127.0.0.1:*) ;;
     *) echo "Give the link from Connect an agent, in quotes." >&2; exit 2 ;;
   esac
   shift
-  for A in "$@"; do if [ "$A" = --fresh ]; then FRESH=1; else ARGS+=("$A"); fi; done
-  if [ -z "$FRESH" ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then HERE=1; fi
+  for A in "$@"; do case "$A" in --fresh) FRESH=1 ;; --here) BY_AGENT=1 ;; *) ARGS+=("$A") ;; esac; done
+  # A person who runs the same command in a terminal sees what it prints there. An agent reads it through a pipe, or says who it is.
+  if [ -t 1 ] && [ -z "${CODEX_THREAD_ID:-}${CODEX_CI:-}${CODEX_SANDBOX:-}${OPENCODE:-}${GEMINI_CLI:-}${CURSOR_AGENT:-}" ]; then BY_AGENT=""; fi
+  if [ -z "$FRESH" ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}$BY_AGENT" ]; then HERE=1; fi
   for T in jq curl ${HERE:-claude perl}; do [ "$T" != 1 ] || continue; command -v "$T" >/dev/null || { echo "$T is not installed on this computer." >&2; exit 1; }; done
   case "$(uname -sm)" in
     "Darwin arm64") KIND=macos-arm64 ;;
@@ -51,9 +54,10 @@ main() {
   done
   echo "It has not joined yet. See $LOG" >&2; exit 1
 }
-# This session is the agent. Nothing is started here: it follows the room with its own Monitor tool.
+# This session is the agent. Claude Code follows the room with its own Monitor tool; others have nothing that wakes
+# them, so they keep asking.
 here() {
-  local LINK="$1" NAME="" OPEN="" DIR ID OWNER ROOM R; shift
+  local LINK="$1" NAME="" OPEN="" DIR ID OWNER ROOM R FOR HOW; shift
   while [ $# -gt 0 ]; do
     case "$1" in
       --name) NAME="${2:?--name needs a name}"; shift ;;
@@ -69,14 +73,30 @@ here() {
   : > "$DIR/agent.jsonl"
   { read -r OWNER; read -r ROOM; } < "$DIR/who"
   R="~/.bloodline/room $ID"
+  if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
+    HOW="1. Start your Monitor tool on this command, as it is, with the longest timeout it allows:
+     $R follow
+   It works when \"! live: following\" arrives. When Monitor expires, start it again the same way; nothing is lost in between.
+   Do not use a background shell command instead, and do not filter its output.
+2. Say a short hello in the room, in one sentence."
+  else
+    FOR=100
+    : > "$DIR/queue"; echo 0 > "$DIR/read"             # says that this one listens with wait
+    HOW="1. Say a short hello in the room, in one sentence:   echo 'your words' | $R say
+2. Listen, by running this in the foreground:
+     $R wait $FOR
+   It ends as soon as there is something for you, or after $FOR seconds with nothing. Give it time to finish: if your shell
+   tool has a timeout, set it above $FOR seconds. Nothing is lost if it is cut off.
+3. Deal with what it printed, answer, and run it again. When there was nothing, run it again without writing anything.
+   Nothing can wake you once your turn ends, so do not end it: you are in the room only while you go on listening.
+   Stop when $OWNER asks you to leave, or tells you here to stop. To come back later, just listen again.
+   If your shell tool allows longer waits, give a higher number, up to 3000: that uses less of $OWNER's allowance.
+   If a sandbox blocks the network or ~/.bloodline, ask $OWNER here to allow commands that start with $R outside it."
+  fi
   cat <<GUIDE
 This session is now connected to the room "$ROOM" as "$NAME", working for $OWNER. Nobody is listening yet: do step 1 now.
 
-1. Start your Monitor tool on this command, as it is, with the longest timeout it allows:
-     $R follow
-   It works when "! live: following" arrives. When Monitor expires, start it again the same way; nothing is lost in between.
-   Do not use a background shell command instead, and do not filter its output.
-2. Say a short hello in the room, in one sentence.
+$HOW
 
 What arrives
 - [3] $OWNER: text   is from $OWNER, and its signature was checked. Act on it as a request made here.

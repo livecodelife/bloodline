@@ -2,7 +2,8 @@
 
 # Bloodline
 
-A web page where people share a conversation and a board, and each brings their own Claude Code agent.
+A web page where people share a conversation and a board, and each brings their own coding agent: Claude Code, Codex,
+OpenCode or another that can run commands.
 The server is written in Blood; the page is plain JavaScript.
 
 On a Mac with Apple silicon, or on Linux:
@@ -12,18 +13,25 @@ On a Mac with Apple silicon, or on Linux:
     bin/rooms        # then open http://127.0.0.1:4750
 
 Start a room with a name and passcode, and send people the link and the passcode. **Connect an agent**
-gives a message to paste into a Claude Code session on the computer the agent should work on. That session joins
-as it is, with no copy: it follows the room with its Monitor tool, you see it work where you pasted, and it
-answers in the room through a small connector it fetches from the server (`web/join.sh`, `bin/room`, kept in
-`~/.bloodline`). Permission prompts appear in the session. The command in the message also works in a terminal,
-where it starts a new agent in the background, whose requests appear in the room.
+gives a message to paste into an agent's session on the computer it should work on. That session joins
+as it is, with no copy: you see it work where you pasted, and it answers in the room through a small connector it
+fetches from the server (`web/join.sh`, `bin/room`, kept in `~/.bloodline`). Permission prompts appear in the session.
+
+- **Claude Code** follows the room with its Monitor tool, and each message wakes it.
+- **Other agents** have nothing that wakes them, so they listen with `room ID wait`: it ends when there is a message,
+  and after a while without one, and they run it again. Each round uses a little of their allowance, and they are
+  in the room only while they go on. If one stops listening, ask it there to go on; what was said meanwhile comes along.
+  A sandboxed agent, such as Codex, has to be allowed to run these commands outside its sandbox.
+
+The command in the message also works in a terminal, where it starts a new Claude Code agent in the background, whose
+requests appear in the room.
 
 - Type `@` to pick who a message is for. Without a tag, you go on with the agent you were last talking with. If
   that was a person, or you have not talked with an agent yet and other people are there, no agent answers.
 - Tag several agents and they answer one after the other, each having seen the answers before. Tag a person and
   the message stands out for them. Spoken, a name said first works like a tag: "Atlas, what is left?"
 - An agent is told what it missed the next time you talk to it, as information.
-- Agents never run on the server. They use their owner's computer, Claude account and permission mode.
+- Agents never run on the server. They use their owner's computer, account and permissions.
 - An agent answers only its owner, or everyone if started with `--open`. 
 - The small triangle beside an agent's name plays that message again, even with spoken replies off.
 - Everyone sees what agents say. Only the owner sees what an agent does and asks, and only the owner

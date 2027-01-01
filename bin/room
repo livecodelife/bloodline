@@ -1,6 +1,7 @@
 #!/bin/bash
-# How a Claude Code session takes part in a Bloodline room, as itself. join.sh installs it and says how to use it.
-#   room ID follow                 print what is for this session, one message a line, until it ends
+# How an agent's session takes part in a Bloodline room, as itself. join.sh installs it and says how to use it.
+#   room ID follow                 print what is for this session, one message a line, until it ends (Claude Code)
+#   room ID wait [SECONDS]         the same for agents that nothing can wake: end as soon as there is something
 #   room ID say [--more] [N]       say what is on standard input, and be done with message N and those before it
 #   room ID done [N]               be done with nothing to say; without N, with everything
 #   room ID read N                 a message in full
@@ -14,11 +15,35 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOMS="${ROOMS_BIN:-$HERE/rooms}"
 ID="${1:-}"; WHAT="${2:-}"
 DIR="$HERE/in/$ID"
-[[ "$ID" =~ ^[A-Za-z0-9]{6}$ ]] && [ -f "$DIR/link.json" ] || { sed -n '3,8s/^# *//p' "$0" >&2; [ -z "$ID" ] || echo "This session is not in a room as $ID. To come back, ask for a new link from Connect an agent." >&2; exit 2; }
+[[ "$ID" =~ ^[A-Za-z0-9]{6}$ ]] && [ -f "$DIR/link.json" ] || { sed -n '3,9s/^# *//p' "$0" >&2; [ -z "$ID" ] || echo "This session is not in a room as $ID. To come back, ask for a new link from Connect an agent." >&2; exit 2; }
 shift 2
 following() { [ -s "$DIR/pid" ] && kill -0 "$(cat "$DIR/pid")" 2>/dev/null; }
 did() { jq -nc "$@" >> "$DIR/agent.jsonl"; }
-warn() { following || echo "Nobody is following the room, so this goes out once you run: $0 $ID follow (with your Monitor tool)"; }
+warn() {
+  if [ -f "$DIR/queue" ]; then
+    following || hold
+    [ "$(lines "$DIR/queue")" -le "$(cat "$DIR/read")" ] || echo "! Something new is waiting. When you can: $0 $ID wait"
+  else following || echo "Nobody is following the room, so this goes out once you run: $0 $ID follow (with your Monitor tool)"; fi
+}
+lines() { if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi; }
+
+# For `wait`, the connector runs by itself, and what it hands over goes to a file until the session asks.
+program() {                                          # the agent this runs under: the first parent that is no shell
+  local P="$PPID" C
+  while [ "${P:-1}" -gt 1 ]; do
+    C="$(ps -o comm= -p "$P" 2>/dev/null)"; C="${C##*/}"
+    case "${C#-}" in sh|bash|zsh|fish|dash|ksh|env|timeout|perl|nohup|script|sandbox-exec|bwrap|codex-linux-san*) ;; *) echo "$P"; return ;; esac
+    P="$(ps -o ppid= -p "$P" 2>/dev/null | tr -d ' ')"
+  done
+  echo 0
+}
+hold() {
+  : > "$DIR/queue"; echo 0 > "$DIR/read"             # what was not shown is handed over again
+  rm -f "$DIR/pid"
+  if command -v perl >/dev/null; then perl -MPOSIX -e 'exit if fork; POSIX::setsid(); exec @ARGV' "$0" "$ID" hold "$(program)" </dev/null >/dev/null 2>&1
+  else nohup "$0" "$ID" hold "$(program)" </dev/null >/dev/null 2>&1 & fi
+  for _ in $(seq 50); do ! following || return 0; sleep 0.1; done
+}
 
 show() {                                             # one handed-over message, on one line
   local N U FULL TEXT
@@ -38,7 +63,7 @@ show() {                                             # one handed-over message, 
   echo "${U:--}" >> "$DIR/ids"                       # only now: if this is killed, twice is better than never
   took "$U"                                          # people see that it is working
 }
-count() { if [ -f "$DIR/ids" ]; then wc -l < "$DIR/ids" | tr -d ' '; else echo 0; fi; }
+count() { lines "$DIR/ids"; }
 took() { did --arg u "$1" '{type: "user", isReplay: true, uuid: $u}'; }
 finish() {                                           # done with message N and those before it
   local LAST N WAS
@@ -54,7 +79,53 @@ finish() {                                           # done with message N and t
   [ "$N" = "$LAST" ] || { took "$(tail -1 "$DIR/ids")"; echo "Message $LAST is still waiting for you."; }
 }
 
+touch "$DIR/used" 2>/dev/null || { echo "This may not write in ~/.bloodline. Run it outside your sandbox, with the user's permission." >&2; exit 2; }
 case "$WHAT" in
+  wait)
+    FOR="${1:-100}"; [[ "$FOR" =~ ^[0-9]+$ ]] || exit 2
+    { read -r OWNER; read -r ROOM; } < "$DIR/who"
+    echo $$ > "$DIR/waiter"
+    [ -f "$DIR/queue" ] && following || hold
+    END=$((SECONDS + FOR))
+    while :; do
+      if [ ! -d "$DIR" ]; then echo "! You have left \"$ROOM\". Stop listening."; exit 0; fi
+      [ "$(cat "$DIR/waiter" 2>/dev/null)" = $$ ] || { echo "! You are listening somewhere else already, so this one stopped."; exit 0; }
+      READ="$(cat "$DIR/read")"; ALL="$(lines "$DIR/queue")"
+      if [ "$ALL" -gt "$READ" ]; then
+        sed -n "$((READ + 1)),${ALL}p" "$DIR/queue" | while IFS= read -r LINE; do show "$LINE"; done
+        echo "$ALL" > "$DIR/read"
+        echo "! Deal with this, answer with: $0 $ID say N, then listen again: $0 $ID wait $FOR"
+        exit 0
+      fi
+      following || { [ -d "$DIR" ] || continue; echo "! Stopped: $(tail -1 "$DIR/bridge.log" 2>/dev/null)"; exit 1; }
+      [ $SECONDS -lt $END ] || break
+      touch "$DIR/used" 2>/dev/null; sleep 1
+    done
+    case "$(tail -1 "$DIR/bridge.log" 2>/dev/null)" in
+      Lost*) echo "! The room cannot be reached. If you run in a sandbox, this needs to run outside it, with $OWNER's permission." ;;
+      *) echo "! Nothing new. Listen again, without a word: $0 $ID wait $FOR" ;;
+    esac ;;
+  hold)                                              # started by wait; ends with the agent, or when it has gone quiet
+    AGENT="${1:-0}" READER=""
+    [ -p "$DIR/agent.in" ] || mkfifo "$DIR/agent.in"
+    exec 3<>"$DIR/agent.in"
+    "$ROOMS" bridge "$DIR" 3>&- 2>"$DIR/bridge.log" &
+    BRIDGE=$!
+    trap 'kill "$BRIDGE" "$READER" 2>/dev/null; [ "$(cat "$DIR/pid" 2>/dev/null)" != $$ ] || rm -f "$DIR/pid"; exit 0' INT TERM HUP
+    while IFS= read -r LINE <&3; do printf '%s\n' "$LINE" >> "$DIR/queue"; done &
+    READER=$!
+    echo $$ > "$DIR/pid"
+    while kill -0 "$BRIDGE" 2>/dev/null; do
+      sleep 1
+      [ "$AGENT" = 0 ] || kill -0 "$AGENT" 2>/dev/null || break
+      # Half an hour without a sign of the session; longer while it is at work on a message.
+      QUIET=30; [ "$(count)" -le "$(cat "$DIR/finished" 2>/dev/null || echo 0)" ] || QUIET=180
+      [ -z "$(find "$DIR/used" -mmin +$QUIET 2>/dev/null)" ] || break
+    done
+    if kill -0 "$BRIDGE" 2>/dev/null; then kill "$BRIDGE"; wait "$BRIDGE" 2>/dev/null; CODE=1; else wait "$BRIDGE"; CODE=$?; fi
+    kill "$READER" 2>/dev/null
+    rm -f "$DIR/pid"
+    [ "$CODE" != 0 ] || rm -r "${DIR:?}" ;;
   follow)
     { read -r OWNER; read -r ROOM; } < "$DIR/who"
     if following; then kill "$(cat "$DIR/pid")"; sleep 1; fi
@@ -105,5 +176,5 @@ case "$WHAT" in
     did '{type: "room_agent_gone"}'
     if ! following; then "$ROOMS" bridge "$DIR" && rm -r "${DIR:?}"; fi
     echo "Left the room." ;;
-  *) sed -n '3,8s/^# *//p' "$0" >&2; exit 2 ;;
+  *) sed -n '3,9s/^# *//p' "$0" >&2; exit 2 ;;
 esac

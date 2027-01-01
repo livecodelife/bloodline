@@ -63,9 +63,10 @@
 </div>
 <dialog id="agent">
   <h2>Connect an agent</h2>
-  <p>Paste this into the Claude Code session you want in the room. That session joins as it is, so you can watch it work there. It answers only you, and asks for permission there.</p>
+  <p>Paste this into the session you want in the room: Claude Code, Codex, OpenCode or another coding agent. That session joins as it is, so you can watch it work there. It answers only you, and asks for permission there.</p>
   <pre id="command"></pre>
-  <p class="hint">Run just the command in a terminal to start a new agent in the background instead. It works once, within 15 minutes. Anyone with it can add an agent as you, so keep it to yourself.</p>
+  <p class="hint">It works once, within 15 minutes. Anyone with it can add an agent as you, so keep it to yourself.</p>
+  <p class="hint">Claude Code is woken by each message. Other agents keep checking while they are here, which uses a little of their allowance. Run just the command in a terminal to start a new Claude Code agent in the background.</p>
   <p class="bad" id="agent-said" role="status" hidden></p>
   <div class="row"><button id="agent-close">Close</button><button id="agent-copy" class="primary">Copy message</button><button id="agent-here" class="primary" hidden>Use an agent on this Mac</button></div>
 </dialog>
