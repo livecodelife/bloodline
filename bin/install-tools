@@ -157,7 +157,8 @@ sound() {
 guide() {
   local D F
   # Without any of them there is nothing to say, and agents then know to offer this.
-  if ! ls "$TO"/bleed/version "$TO"/*/ready 2>/dev/null | grep -q .; then rm -f "$GUIDE"; return 0; fi
+  F=""; for D in "$TO/bleed/version" "$TO"/*/ready; do [ ! -f "$D" ] || F=1; done
+  if [ -z "$F" ]; then rm -f "$GUIDE"; return 0; fi
   {
     echo "# Making designs, films and sound on this computer"
     echo
