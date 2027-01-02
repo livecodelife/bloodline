@@ -1,5 +1,5 @@
 #!/bin/bash
-# Test a whole call with nobody clicking. Silent. Usage: bin/probe OUT_DIR [auto|scroll|board|rooms]
+# Test a whole call with nobody clicking. Silent. Usage: bin/probe OUT_DIR [auto|scroll|board|rooms|guest]
 # BLOODLINE_APP=build/next/Bloodline.app tests a build that is not in use yet.
 set -uo pipefail
 OUT="$1"; cd "$(dirname "$0")/.."
@@ -41,6 +41,28 @@ m(7, "tools/call", name="put_card", arguments={"id": "bad", "title": "x", "kind"
 m(8, "tools/call", name="read_board", arguments={})
 P
   BLOODLINE_OPENED="$DIR/opened" perl -e 'alarm 90; exec @ARGV' "$APP/MacOS/bloodline" --probe-board "$DIR"; echo "$DIR/board.png"; cat "$DIR/board.png.txt"; exit
+fi
+if [ "${2:-}" = guest ]; then     # a session that is already open joins by itself; this plays that session
+  mkdir -p "$DIR/home/.claude/projects/p" "$DIR/work"; S=00000000-0000-4000-8000-000000000001
+  echo '{"type":"user","uuid":"a","message":{"content":"Typed before the call"}}' > "$DIR/home/.claude/projects/p/$S.jsonl"
+  (
+    for _ in $(seq 300); do [ -s "$DIR/invite" ] && break; sleep 0.1; done
+    export BLOODLINE_CALLS="$DIR/home/Library/Application Support/Bloodline/calls" CLAUDE_CODE_SESSION_ID=$S
+    LINE="$(grep "/on-call' " "$DIR/invite")"; RUN="${LINE% connect}"; cd "$DIR/work" || exit 1
+    oncall() { eval "$RUN \"\$@\""; }
+    oncall connect > "$DIR/guide"; echo "Hello from the session." | oncall say
+    oncall follow 2>&1 | while IFS= read -r L; do
+      echo "$L" >> "$DIR/heard"; N="${L#[}"; N="${N%%]*}"; T="${L#*] }"
+      case "$L" in
+        *"] Work for"*) echo "On it." | oncall say --more ;;
+        *"pressed Stop"*) oncall done ;;
+        *"] Please leave"*) oncall leave; sleep 2; oncall connect >/dev/null; oncall done "$N" ;;
+        "["*) oncall tool put_card '{"id":"c","title":"From the session","kind":"markdown","content":"**Hi**"}' >> "$DIR/heard"; echo "You said: ${T// ⏎ / }" | oncall say "$N" ;;
+      esac
+    done
+  ) &
+  HOME="$DIR/home" BLOODLINE_CLIP=1 BLOODLINE_VOICE="$HOME/.local/share/bloodline-voice" perl -e 'alarm 110; exec @ARGV' "$PWD/$APP/MacOS/bloodline" --probe-guest "$DIR"
+  wait; cat "$DIR/heard"; echo "-- earlier words:"; HOME="$DIR/home" "$APP/Resources/earlier" $S "$DIR/home/Library/Application Support/Bloodline/calls"; echo "$DIR"; exit
 fi
 if [ "${2:-}" = rooms ]; then     # needs a rooms server: ROOMS=http://127.0.0.1:PORT
   echo "$ROOMS" > "$DIR/shared-rooms-server"

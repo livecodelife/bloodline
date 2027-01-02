@@ -231,12 +231,14 @@ fn serve_board(dir: str) -> u8 needs { std.sys.Fs, std.sys.Random, std.sys.Clock
 /// A call that carries on from an earlier one keeps its board.
 fn keep_board(session: str, dir: str) needs { std.sys.Fs, std.sys.Env } {
     let calls = calls_folder()
+    let newest = ""                 // a session that joined as itself can have been on several calls
     for d in std.sys.Fs.list(calls) ?? Vec.new() {
         let old = std.path.join(calls, d.name)
         if old == dir || !(std.sys.Fs.exists(std.path.join(old, "board.json")) ?? false) { continue }
         let log = head(std.path.join(old, "agent.jsonl")) ?? std.bytes.Bytes.new()
-        if session_of(log.view_of()) == session { keep_files(old, dir); write_board(dir, read_board(old)) ?? (); return }
+        if session_of(log.view_of()) == session && old > newest { newest = old.clone() }
     }
+    if !newest.is_empty() { keep_files(newest, dir); write_board(dir, read_board(newest)) ?? () }
 }
 
 test "a card is added, changed in place and removed" {

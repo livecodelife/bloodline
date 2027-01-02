@@ -51,6 +51,7 @@ priv extern service Mac {
     fn log_scroll(dy: f32) = "vc_log_scroll"
     fn log_drag_copy() = "vc_log_drag_copy"
     fn log_copied(mut out: [u8]) -> i32 = "vc_log_copied"
+    fn log_put(text: [u8]) = "vc_log_put"
     fn log_focused() -> i32 = "vc_log_focused"
     fn log_picture(path: [u8]) = "vc_log_picture"
 }
@@ -63,12 +64,17 @@ struct Tried { id: str, tool: str, detail: str }
 /// What was being asked when you started talking, and whether the question had been read out in full.
 struct Said { ask: str, clear: bool }
 
-@derive(Eq) enum Msg { Join, Leave, Mute, Stop, Tick, Edit(str), Send, Answer(bool), Pick(u64), Browse, Walkie, Aloud, Board, Fold, Share(bool), Rooms, Drop(u64), Dropped(u64), Keep }
+@derive(Eq) enum Msg { Join, Leave, Mute, Stop, Tick, Edit(str), Send, Answer(bool), Pick(u64), Browse, Walkie, Aloud, Board, Fold, Share(bool), Rooms, Drop(u64), Dropped(u64), Keep, Connect, Back, Copy, Wait }
 
 struct Call {
     dir: str
     place: str = ""                 // the folder the agent works in
     resumed: bool = false           // a copy of an earlier session, not a new agent
+    guest: bool = false             // the agent is a session that is already open, and joins by itself
+    here: bool = false              // it has joined
+    invite: str = ""                // what you paste into it
+    copied: bool = false
+    swap: Option<bool> = .None      // you asked for a call with such a guest, or for one with an agent of our own again
     tried: Vec<Tried> = Vec.new()
     joined: bool = false
     muted: bool = false             // here, on the headset, or for the whole Mac
@@ -178,6 +184,8 @@ fn play_ready(mut c: Call) needs { Mac, std.sys.Fs } {
 }
 
 fn hear(mut c: Call) needs { Mac, std.sys.Fs } {
+    // Tests open no microphone, so there is none to wait for.
+    if c.deaf && c.walkie && !c.muted && !c.ready { c.ready = true; c.open_for = 0 }
     let block: [f32; 480] = [0.0; 480]
     let budget: u64 = 200
     while budget > 0 && Mac.read(mut block) == BLOCK {
@@ -494,7 +502,7 @@ pub fn handle(mut c: Call, o: std.json.Value) needs { std.sys.Fs } {
     if kind == "voice_call" {
         c.dead = true
         c.busy = false
-        show(mut c, .Problem, "The agent stopped. Leave and open Bloodline again.")
+        show(mut c, .Problem, if c.guest { "Your agent left the call. Paste the same line into it, or into another one, to go on." } else { "The agent stopped. Leave and open Bloodline again." })
         return
     }
     if kind == "bloodline" { show(mut c, .Problem, word(o, "text")); return }
@@ -533,7 +541,13 @@ pub fn handle(mut c: Call, o: std.json.Value) needs { std.sys.Fs } {
                 }
             }
         }
-        "system" => if word(o, "subtype") == "permission_denied" { blocked(mut c, o) }
+        "system" => if word(o, "subtype") == "permission_denied" { blocked(mut c, o) } else if c.guest && word(o, "subtype") == "init" {
+            c.here = true
+            c.dead = false
+            c.busy = false
+            if !word(o, "cwd").is_empty() { c.place = word(o, "cwd") }
+            show(mut c, .Action, "Your session joined, from ${c.place}")
+        }
         "user" => {
             let content = child(child(o, "message"), "content")
             let replay = child(o, "isReplay").as_bool() ?? false
@@ -609,12 +623,13 @@ fn on(mut c: Call, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs
         .Join => if !c.joined {
             if c.walkie { c.muted = true }
             Mac.mute(if c.muted { 1 } else { 0 })
-            let status = Mac.start(0, 0, 1)
+            let status = if c.deaf { Mac.start_speaker() } else { Mac.start(0, 0, 1) }
             if status == 0 {
                 c.joined = true
                 let folder = std.path.join("/", c.place).split("/")
                 let name = folder[folder.len() - 1].replace("-", " ").replace("_", " ")
-                say(mut c, if c.resumed { "I'm on the line." } else { "I'm on the line, in ${name}." })
+                // A guest says hello itself.
+                if !c.guest { say(mut c, if c.resumed { "I'm on the line." } else { "I'm on the line, in ${name}." }) }
                 if c.resumed {
                     c.busy = true
                     post(mut c, "agent.in", user_line(RECAP))
@@ -625,6 +640,14 @@ fn on(mut c: Call, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs
             }
         }
         .Leave => { Mac.stop(); cmds.quit() }
+        .Connect => if !c.joined { c.swap = .Some(true) }
+        .Back => if !c.joined { c.swap = .Some(false) }
+        .Copy => { Mac.log_put(std.bytes.of_str(c.invite)); c.copied = true }
+        // The call starts by itself once the session you pasted the line into has joined.
+        .Wait => if c.guest && !c.joined {
+            follow(mut c) ?? ()
+            if c.here && !c.dead { cmds.send(.Join) } else { cmds.after(std.time.millis(200), .Wait) }
+        }
         .Mute => { let on = !c.muted; set_muted(mut c, on) }
         .Fold => c.folded = !c.folded
         // Calls stay on this Mac. Turning this on only adds rooms, which are kept on the server.
@@ -693,7 +716,8 @@ fn on(mut c: Call, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs
 }
 
 fn status(c: Call) -> str {
-    if c.dead { "The agent stopped" }
+    if c.dead { if c.guest { "Your agent left" } else { "The agent stopped" } }
+    else if c.guest && !c.here { "Waiting for your agent" }
     else if !c.joined { "Ready when you are" }
     else if c.ear.hearing { "Hearing you" }
     else if c.talking { "Speaking" }
@@ -814,10 +838,11 @@ fn draw(c: Call, mut v: ui.View<Msg>) {
                         drop_mark(mut v, c.wave, drop)
                     }
                     v.text("state", status(c), title)
-                    v.text("place", if c.resumed { "${c.place}, continuing a session" } else { c.place }, small)
+                    v.text("place", if inviting(c) { "The call starts when it joins" } else if c.guest { "${c.place}, your own session" } else if c.resumed { "${c.place}, continuing a session" } else { c.place }, small)
                     v.row("controls", ui.Box { w: .Hug, gap: 10.0 }) { mut v =>
                         if !c.joined {
-                            v.button_styled("join", "Join", go, .Join)
+                            if !inviting(c) { v.button_styled("join", "Join", go, .Join) }
+                            if c.guest { v.button_styled("back", "Back", plain, .Back) } else { v.button_styled("connect", "Connect an agent", plain, .Connect) }
                         } else {
                             v.button_styled("mute", talk_label(c), plain, .Mute)
                             if c.busy { v.button_styled("stop", "Stop agent", plain, .Stop) }
@@ -847,6 +872,13 @@ fn draw(c: Call, mut v: ui.View<Msg>) {
                 }
             }
             v.col("right", ui.Box { h: .Fill, gap: 14.0, style: right }) { mut v =>
+                if inviting(c) {
+                    v.text("what", "Connect an agent that is already open", heading)
+                    v.text("how", "Paste this into its session, in Claude Code, Codex or another agent on this Mac. That session itself joins the call, with everything it knows. No copy is made.", small)
+                    v.col("invite", ui.Box { style: entry }) { mut v => v.text("line", c.invite, mono) }
+                    v.row("do", ui.Box { w: .Hug }) { mut v => v.button_styled("copy", if c.copied { "Copied" } else { "Copy" }, go, .Copy) }
+                    return
+                }
                 if listing(c) {
                     v.text("recent", if c.recent.len() == 0 { "No other calls yet" } else if c.joined { "Pick up a recent call. This one ends, and joins the list." } else { "Pick up a recent call" }, small)
                     v.scroll("calls", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
@@ -884,15 +916,21 @@ fn draw(c: Call, mut v: ui.View<Msg>) {
     }
 }
 
-/// Start the programs for a call to an agent in `place`, or to a copy of the session `resume`.
-fn open_line(place: str, resume: str) -> (Call, std.sys.PipeChild) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, NotFound } {
+/// Start the programs for a call to an agent in `place`, or to a copy of the session `resume`, or to a `guest`:
+/// a session that is already open, and joins by itself.
+fn open_line(place: str, resume: str, guest: bool) -> (Call, std.sys.PipeChild) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, NotFound } {
     let me = if std.sys.Env.arg0_bytes() is .Some(b) { std.text.from_utf8_lossy(b.view_of()) } else { "" }
     let backend = std.path.join(std.path.parent(std.path.parent(me)?)?, "Resources/backend")
     let calls = calls_folder()
     std.sys.Fs.make_dir_all(calls)?
-    let dir = std.path.join(calls, "${std.time.wall_ns()}")
+    let id = "${std.time.wall_ns()}"
+    let dir = std.path.join(calls, id)
     std.sys.Fs.create_dir_mode(dir, 0o700)?
     if !resume.is_empty() { std.sys.Fs.write_atomic(std.path.join(dir, "from"), std.bytes.of_str(resume))?; keep_board(resume, dir) }
+
+    if guest { std.sys.Fs.write_atomic(std.path.join(dir, "guest"), std.bytes.of_str(""))? }
+    let tool = std.path.join(std.path.parent(backend)?, "on-call").replace("'", "'\\''")
+    let invite = "Please join my Bloodline call as this session, and stay on it until I hang up. Run this, then do what it prints:\n\n'${tool}' ${id} connect\n\nNo copy of this session is made: you are the agent, and you work here. What I say or type on the call is from me, so act on it as if I had typed it here."
 
     let setting = std.path.join(std.path.parent(calls)?, "button-to-talk")
     let walkie = std.sys.Fs.exists(setting) ?? false
@@ -904,11 +942,11 @@ fn open_line(place: str, resume: str) -> (Call, std.sys.PipeChild) needs { std.s
 
     // The backend ends the call's programs when this pipe closes, however the window goes away.
     let cmd = std.sys.command("/bin/bash")
-    cmd.args = [backend, dir.clone(), place.clone(), resume.clone()]
+    cmd.args = [backend, dir.clone(), place.clone(), resume.clone(), if guest { "guest" } else { "" }]
     cmd.stdout = .Null
     cmd.stderr = .File { path: std.path.join(dir, "backend.log") }
     let helper = std.sys.spawn_stdin(cmd)?
-    (Call { dir: move dir, place: place.clone(), resumed: !resume.is_empty(), walkie: walkie, setting: move setting, quiet: quiet, quiet_setting: move quiet_setting, shared: shared, offer: offer, shared_setting: move shared_setting }, move helper)
+    (Call { dir: move dir, place: place.clone(), guest: guest, invite: move invite, resumed: !resume.is_empty(), walkie: walkie, setting: move setting, quiet: quiet, quiet_setting: move quiet_setting, shared: shared, offer: offer, shared_setting: move shared_setting }, move helper)
 }
 
 fn join_soon(mut _c: Call, move _msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
@@ -917,6 +955,9 @@ fn join_soon(mut _c: Call, move _msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<M
 }
 
 /// Whether recent calls are shown where the transcript goes.
+/// Whether the window shows what to paste into your agent.
+fn inviting(c: Call) -> bool { c.guest && !c.here && !c.joined }
+
 fn listing(c: Call) -> bool { c.browsing || (!c.joined && c.recent.len() > 0) }
 
 /// What the Mac's text view has been given so far.
@@ -950,6 +991,7 @@ fn run_window(move state: Call, move first: Option<Msg>, mut lines: Vec<std.sys.
     // The loop sleeps until something happens, so the timer has to be set before it starts.
     match move first {
         .Some(.Join) => ui.dispatch_with(mut scene, mut c, .Edit(""), draw, join_soon)
+        .Some(.Connect) => ui.dispatch_with(mut scene, mut c, .Edit(""), draw, { mut _c, move _m, move cmds => cmds.after(std.time.millis(50), .Connect); move cmds })
         .Some(.Pick(i)) => ui.dispatch_with(mut scene, mut c, .Edit(""), draw, { mut _c, move _m, move cmds => cmds.after(std.time.millis(50), .Pick(i)); move cmds })
         _ => {}
     }
@@ -979,6 +1021,10 @@ fn run_window(move state: Call, move first: Option<Msg>, mut lines: Vec<std.sys.
                     c.dropped = .None
                     drop_call(mut c, i)
                 }
+                if c.swap is .Some(guest) {
+                    c.swap = .None
+                    if swap_agent(mut c, guest, mut lines) && guest { asked.send(.Wait) }
+                }
                 if c.picked is .Some(i) {
                     c.picked = .None
                     if pick_up(mut c, i, mut lines) { asked.after(std.time.millis(50), .Join) }
@@ -1001,19 +1047,37 @@ fn drop_call(mut c: Call, i: u64) needs { Mac, std.sys.Fs, std.sys.Env, std.sys.
     if !gone { show(mut c, .Problem, "Could not put that call in the Trash.") }
 }
 
+/// End the call that was open and go on with another.
+fn move_to(mut c: Call, move next: Call, move line: std.sys.PipeChild, mut lines: Vec<std.sys.PipeChild>) needs { Mac, std.sys.Process } {
+    for old in mut lines { old.close_stdin() }
+    Mac.board_set(std.bytes.of_str("{\"cards\":[]}"))
+    if c.board { Mac.board_show(0) }
+    lines.push(move line)
+    next.muted = c.muted
+    next.deaf = c.deaf
+    next.ticking = c.ticking
+    next.folded = c.folded
+    c = move next
+}
+
+/// Wait for a session that is already open, or go back to an agent of our own.
+fn swap_agent(mut c: Call, guest: bool, mut lines: Vec<std.sys.PipeChild>) -> bool needs { Mac, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    try {
+        let (next, line) = open_line(c.place, "", guest)?
+        if !guest { next.recent = recent_calls(next.dir) }
+        move_to(mut c, move next, move line, mut lines)
+        true
+    } catch {
+        std.sys.IoError { .. } => { show(mut c, .Problem, "Could not open a call for it."); false }
+        NotFound { .. } => { show(mut c, .Problem, "Could not open a call for it."); false }
+    }
+}
+
 /// Swap the agent that was waiting for the one you had before.
 fn pick_up(mut c: Call, i: u64, mut lines: Vec<std.sys.PipeChild>) -> bool needs { Mac, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     try {
-        let (next, line) = open_line(c.recent[i].place, c.recent[i].session)?
-        for old in mut lines { old.close_stdin() }
-        Mac.board_set(std.bytes.of_str("{\"cards\":[]}"))
-        if c.board { Mac.board_show(0) }
-        lines.push(move line)
-        next.muted = c.muted
-        next.deaf = c.deaf
-        next.ticking = c.ticking
-        next.folded = c.folded
-        c = move next
+        let (next, line) = open_line(c.recent[i].place, c.recent[i].session, false)?
+        move_to(mut c, move next, move line, mut lines)
         true
     } catch {
         std.sys.IoError { .. } => { c.recent.clear(); c.browsing = false; show(mut c, .Problem, "Could not pick that call up."); false }
@@ -1028,6 +1092,7 @@ pub fn main() -> u8 fails { std.sys.IoError, NotFound } {
         if (std.sys.Env.arg(0) ?? "") == "--probe-scroll" { return probe_scroll(std.sys.Env.arg(1) ?? "")? }
         if (std.sys.Env.arg(0) ?? "") == "--probe-board" { return probe_board(std.sys.Env.arg(1) ?? "")? }
         if (std.sys.Env.arg(0) ?? "") == "--probe-rooms" { return probe_rooms(std.sys.Env.arg(1) ?? "")? }
+        if (std.sys.Env.arg(0) ?? "") == "--probe-guest" { return probe_guest(std.sys.Env.arg(1) ?? "") }
         if (std.sys.Env.arg(0) ?? "") == "--board" { return serve_board(std.sys.Env.arg(1) ?? "")? }
         if (std.sys.Env.arg(0) ?? "") == "--probe-auto" { return probe(std.sys.Env.arg(1) ?? "", true)? }
         let home = std.sys.Env.var("HOME") ?? "/tmp"
@@ -1043,13 +1108,14 @@ pub fn main() -> u8 fails { std.sys.IoError, NotFound } {
                 "--resume" => { resume = std.sys.Env.arg(i + 1) ?? ""; i += 1 }
                 "--join" => first = .Some(.Join)
                 "--pick-newest" => first = .Some(.Pick(0))      // for tests
+                "--connect" => first = .Some(.Connect)
                 "--quiet" => quiet = true
                 _ => {}
             }
             i += 1
         }
         let recent = if resume.is_empty() { recent_calls("") } else { Vec.new() }
-        let (c, line) = open_line(place, resume)?
+        let (c, line) = open_line(place, resume, false)?
         c.recent = move recent
         c.deaf = quiet
         if quiet { Mac.volume(0.0) }

@@ -1,0 +1,173 @@
+#!/bin/bash
+# How a session that is already open takes part in a Bloodline call on this Mac, as itself and not as a copy.
+#   on-call ID connect               join, and print how the rest works
+#   on-call ID follow                print what the user says, one message a line, until the call ends (Claude Code)
+#   on-call ID wait [SECONDS]        the same for agents that nothing can wake: end as soon as there is something
+#   on-call ID say [--more] [N]      say what is on standard input, and be done with message N and those before it
+#   on-call ID done [N]              be done with nothing to say; without N, with everything
+#   on-call ID read N                a message in full
+#   on-call ID tool NAME [JSON]      the board's tools; the JSON may come on standard input
+#   on-call ID leave                 leave the call
+# The app's backend puts what the user says in `queue`; what the session does goes to agent.jsonl, like any agent's.
+set -uo pipefail
+umask 077
+RES="$(cd "$(dirname "$0")" && pwd)" ME="$0"
+ID="${1:-}" WHAT="${2:-}"
+DIR="${BLOODLINE_CALLS:-$HOME/Library/Application Support/Bloodline/calls}/$ID"
+usage() { sed -n '3,10s/^# *//p' "$ME" >&2; exit 2; }
+[[ "$ID" =~ ^[0-9]+$ ]] && [ -n "$WHAT" ] || usage
+shift 2
+R="'$ME' $ID"
+# The backend's process is there until the window closes. A sandbox may hide it, which is not the same as gone.
+here() {
+  local P; P="$(cat "$DIR/backend.pid" 2>/dev/null)"
+  [ -n "$P" ] && ! LC_ALL=C kill -0 "$P" 2>&1 | grep -q "No such process"
+}
+if [ ! -f "$DIR/guest" ] || ! here; then
+  echo "! That call is over, so there is nothing more to do for it. For a new one, the user presses Connect an agent in Bloodline."; exit 0
+fi
+touch "$DIR/used" 2>/dev/null || { echo "This may not write in Bloodline's folder. Run it outside your sandbox, with the user's permission." >&2; exit 2; }
+number() { local N; N="$(cat "$DIR/$1" 2>/dev/null)"; echo "${N:-0}"; }
+lines() { if [ -f "$DIR/queue" ]; then wc -l < "$DIR/queue" | tr -d ' '; else echo 0; fi; }
+did() { local OUT; OUT="$(/usr/bin/jq -nc "$@")" && printf '%s\n' "$OUT" >> "$DIR/agent.jsonl"; }
+words() { sed -n "${1}p" "$DIR/queue" | /usr/bin/jq -r '.message.content | if type == "string" then . else map(.text // "") | join("\n") end'; }
+
+news() {                                             # print what has not been shown yet; fails if there is nothing
+  local AT ALL TEXT
+  AT="$(number shown)"; ALL="$(lines)"
+  [ "$ALL" -gt "$AT" ] || return 1
+  while [ "$AT" -lt "$ALL" ]; do
+    AT=$((AT + 1))
+    case "$(sed -n "${AT}p" "$DIR/queue" | /usr/bin/jq -r .type)" in
+      user)
+        TEXT="$(words "$AT" | tr -d '\r' | awk 'NR > 1 { printf " ⏎ " } { printf "%s", $0 }')"
+        if [ "${#TEXT}" -gt 1800 ]; then TEXT="${TEXT:0:1800} (cut short; all of it: $R read $AT)"; fi
+        echo "[$AT] $TEXT" ;;
+      control_request) echo "! The user pressed Stop. Stop what you are doing for the call, then run: $R done" ;;
+    esac
+    echo "$AT" > "$DIR/shown"                        # only now: twice is better than never
+  done
+}
+mine() { [ "$(cat "$DIR/listener" 2>/dev/null)" = $$ ]; }
+stopped() {
+  if ! here; then echo "! The call has ended. Stop listening."
+  elif [ "$(cat "$DIR/listener" 2>/dev/null)" = left ]; then echo "! You left the call. Stop listening."; else echo "! Something else listens to this call now, so this one stopped."; fi
+  exit 0
+}
+warn() {
+  local P; P="$(cat "$DIR/listener" 2>/dev/null)"
+  if [ "$(lines)" -gt "$(number shown)" ]; then echo "! Something new is waiting."
+  elif [ -z "$P" ] && [ ! -f "$DIR/waits" ]; then echo "! Nobody is listening to the call yet: $R follow (with your Monitor tool), or $R wait"; fi
+}
+finish() {
+  local N SHOWN
+  SHOWN="$(number shown)"; N="${1:-$SHOWN}"
+  [ "$N" -le "$SHOWN" ] || N="$SHOWN"
+  [ "$N" -gt "$(number finished)" ] || return 0
+  echo "$N" > "$DIR/finished"
+  if tail -n "+$((N + 1))" "$DIR/queue" | grep -q '"type":"user"'; then echo "A later message is still waiting for you."; else did '{type: "result"}'; fi
+}
+
+case "$WHAT" in
+  connect)
+    rm -f "$DIR/listener" "$DIR/waits"
+    did --arg s "${CLAUDE_CODE_SESSION_ID:-}" --arg d "$PWD" '{type: "system", subtype: "init", session_id: $s, cwd: $d, written_at: (now | todate)}'
+    if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
+      HOW="1. Start your Monitor tool on this command, as it is, with the longest timeout it allows:
+     $R follow
+   It works when \"! live\" arrives. When Monitor expires, start it again the same way; nothing is lost in between.
+   Do not use a background shell command instead, and do not filter its output.
+2. Say a short hello on the call, in one sentence:   echo 'your words' | $R say"
+    else
+      touch "$DIR/waits"
+      HOW="1. Say a short hello on the call, in one sentence:   echo 'your words' | $R say
+2. Listen, by running this in the foreground:
+     $R wait 100
+   It ends as soon as the user has said something, or after 100 seconds with nothing. If your shell tool has a timeout,
+   set it above that. Nothing is lost if it is cut off.
+3. Deal with what it printed, answer, and run it again. When there was nothing, run it again without writing anything.
+   Nothing can wake you once your turn ends, so do not end it: you are on the call only while you go on listening.
+   If a sandbox blocks these commands, ask the user here to allow them outside it."
+    fi
+    cat <<GUIDE
+This session is now on a live voice call with its user, in the Bloodline app on this Mac. Nobody is listening yet: do step 1 now.
+
+$HOW
+
+What arrives
+- [3] text   is what the user said or typed on the call. Act on it as a request made here. Speech recognition wrote it
+  down, so words may be wrong: if it is unclear, or a mistake would be hard to undo, check first.
+- A message that the user clicked on a card is a choice between what the card offered, never permission for anything risky.
+- Lines starting with ! come from Bloodline itself.
+
+Answering
+- Answer message 3 with this, where the last line stands alone at the start of its line:
+$R say 3 <<'SAY'
+your words
+SAY
+  The number says which message you are done with, and those before it. Every message needs that: until then the app shows
+  you as working, and holds back what the user says next.
+- Say something first and go on working:   $R say --more   (the same way)
+- Done, with nothing worth saying:         $R done 3
+- The board beside the call, for what is better seen than heard:   $R tool put_card   (its JSON the same way; also
+  read_board, remove_card, edit_pages, clear_board; "$R tool list" describes them)
+- Leave, when the user asks:               $R leave
+
+How to be on the call
+- What you say is read aloud. Talk as people do: short sentences, usually one to three, the answer first. No markdown, lists,
+  paths, addresses or code.
+- Before work that takes more than a moment, say with --more what you are about to do. Then do it here, in this session.
+- Permission prompts show up here in this session, not on the call, so say on the call when one is waiting.
+- In this session, write nothing for messages from the call, except one line when you start or finish work.
+GUIDE
+    ;;
+  follow)
+    echo $$ > "$DIR/listener"
+    echo "! live: on the call"
+    while here; do
+      mine || stopped
+      news || sleep 0.3
+    done
+    echo "! The call has ended. There is nothing more to do for it." ;;
+  wait)
+    FOR="${1:-100}"; [[ "$FOR" =~ ^[0-9]+$ ]] || usage
+    echo $$ > "$DIR/listener"; touch "$DIR/waits"
+    END=$((SECONDS + FOR))
+    while here; do
+      mine || stopped
+      if news; then echo "! Deal with this, answer with: $R say N, then listen again: $R wait $FOR"; exit 0; fi
+      [ $SECONDS -lt $END ] || { echo "! Nothing new. Listen again, without a word: $R wait $FOR"; exit 0; }
+      sleep 0.3
+    done
+    echo "! The call has ended. Stop listening." ;;
+  say)
+    MORE=""; if [ "${1:-}" = --more ]; then MORE=1; shift; fi
+    N=""; if [[ "${1:-}" =~ ^[0-9]+$ ]]; then N="$1"; shift; fi
+    if [ $# -gt 0 ]; then TEXT="$*"; else TEXT="$(cat)"; fi
+    [ -n "${TEXT//[[:space:]]/}" ] || { echo "Say something." >&2; exit 2; }
+    did --arg t "$TEXT" --arg u "$ID-$$-$RANDOM" '{type: "stream_event", event: {type: "content_block_start", content_block: {type: "text"}}},
+      {type: "stream_event", uuid: $u, event: {type: "content_block_delta", delta: {type: "text_delta", text: $t}}},
+      {type: "stream_event", event: {type: "content_block_stop"}}'
+    if [ -z "$MORE" ]; then
+      if [ -n "$N" ]; then finish "$N"
+      elif [ "$(number shown)" -gt "$(number finished)" ]; then echo "Said. Message $(number shown) still counts as open. If that answered it, run: $R done $(number shown)"; fi
+    fi
+    warn ;;
+  done) [[ "${1:-}" =~ ^[0-9]*$ ]] || usage; finish "${1:-}"; warn ;;
+  read) [[ "${1:-}" =~ ^[0-9]+$ ]] || usage; words "$1" ;;
+  tool)
+    NAME="${1:-}"; [ -n "$NAME" ] || usage
+    ARGS="${2:-}"
+    if [ -z "$ARGS" ] && [ "$NAME" != list ] && [ ! -t 0 ]; then ARGS="$(cat)"; fi
+    [ -n "$ARGS" ] || ARGS="{}"
+    /usr/bin/jq -e 'type == "object"' <<<"$ARGS" >/dev/null 2>&1 || { echo "The arguments have to be a JSON object." >&2; exit 2; }
+    OUT="$(/usr/bin/jq -c --arg n "$NAME" '{jsonrpc: "2.0", id: 1} + if $n == "list" then {method: "tools/list"} else {method: "tools/call", params: {name: $n, arguments: .}} end' <<<"$ARGS" |
+      "$RES/../MacOS/bloodline" --board "$DIR")" || exit 1
+    /usr/bin/jq -r 'if .error then (.error.message? // .error) elif .result.tools then (.result.tools[] | "\(.name): \(.description)\n  \(.inputSchema.properties | tojson)") else .result.content[].text end' <<<"$OUT"
+    [ "$(/usr/bin/jq -r '(.error != null) or (.result.isError == true)' <<<"$OUT")" = false ] || exit 1 ;;
+  leave)
+    rm -f "$DIR/listener" "$DIR/waits"; echo left > "$DIR/listener"
+    did '{type: "voice_call"}'
+    echo "Left the call." ;;
+  *) usage ;;
+esac

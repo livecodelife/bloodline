@@ -14,6 +14,11 @@ Open Bloodline, join, and talk. Pause to send, talk over the agent to interrupt 
 Opening the app shows your recent calls. Click one to pick it up again. **Delete** puts a call in the Trash, but not
 Claude Code's own copy of the session.
 
+**An agent that is already open.** Press **Connect an agent** and paste what it shows into a session on this Mac, in Claude
+Code, Codex or another agent that can run commands. That session itself joins, with everything it knows, and the call
+starts. No copy is made: it works where it was, and its permission prompts show up there and not on the call. Nothing goes
+through a server. `bin/on-call` is how it listens, speaks and uses the board. If it leaves, the same line brings it back.
+
 From a terminal:
 
     bloodline                 # a new agent in this folder joins the call
@@ -71,8 +76,8 @@ The window, speech detection and playback are written in Blood. Building needs
 
 - `bin/build` tests and builds the app. `bin/build next` builds a copy that `bin/bloodline` swaps in the next time it
   opens the app, for changing Bloodline from inside a call.
-- `bin/probe DIR` tests a whole call silently and saves pictures. `bin/probe DIR board` tests the board, and
-  `ROOMS=http://127.0.0.1:PORT bin/probe DIR rooms` tests shared rooms.
+- `bin/probe DIR` tests a whole call silently and saves pictures. `bin/probe DIR board` tests the board,
+  `bin/probe DIR guest` a session that joins by itself, and `ROOMS=http://127.0.0.1:PORT bin/probe DIR rooms` shared rooms.
 - `bin/release N` packs the built app and prints what `../bin/install-mac` needs to know. The app is not signed with an
   Apple developer certificate: installed with that script it opens as usual, but the Mac blocks a copy downloaded with a
   browser.

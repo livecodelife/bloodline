@@ -243,6 +243,15 @@ int32_t vc_log_copied(uint8_t *out, size_t cap) {
     }
     return n;
 }
+void vc_log_put(const uint8_t *text, size_t n) {
+    @autoreleasepool {
+        if (getenv("BLOODLINE_CLIP")) view().text.board = [NSPasteboard pasteboardWithName:@"local.bloodline.test"];      // for tests
+        NSString *s = [[[NSString alloc] initWithBytes:text length:n encoding:NSUTF8StringEncoding] autorelease];
+        NSPasteboard *p = view().text.board ?: NSPasteboard.generalPasteboard;
+        [p clearContents];
+        [p setString:s ?: @"" forType:NSPasteboardTypeString];
+    }
+}
 int32_t vc_log_focused(void) { return view().host && view().host.firstResponder == view().text; }
 void vc_log_picture(const uint8_t *path, size_t n) {
     NSString *p = [[[NSString alloc] initWithBytes:path length:n encoding:NSUTF8StringEncoding] autorelease];

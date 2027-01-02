@@ -8,7 +8,10 @@ while [[ "$S" =~ ^[0-9a-f-]{36}$ ]] && [ "${#FILES[@]}" -lt 40 ] && [[ "$SEEN" !
   SEEN="$SEEN$S "
   F="$(ls "$HOME"/.claude/projects/*/"$S.jsonl" 2>/dev/null | head -1)"
   [ -n "$F" ] || break
-  FILES=("$F" ${FILES[@]+"${FILES[@]}"})
+  # A session that was on a call as itself said its words there, and not in its own log.
+  CALLED=()
+  while IFS= read -r L; do [ ! -f "${L%/*}/guest" ] || CALLED+=("$L"); done < <(grep -lF "\"session_id\":\"$S\"" "$CALLS"/*/agent.jsonl 2>/dev/null)
+  FILES=("$F" ${CALLED[@]+"${CALLED[@]}"} ${FILES[@]+"${FILES[@]}"})
   LOG="$(grep -lF -m1 "\"session_id\":\"$S\"" "$CALLS"/*/agent.jsonl 2>/dev/null | head -1)"
   [ -n "$LOG" ] || break
   S="$(cat "$(dirname "$LOG")/from" 2>/dev/null)"
@@ -21,6 +24,8 @@ done
       elif .type == "assistant" then {id: .uuid, who: "agent", text: (.message.content | words)}
       elif .type == "attachment" and .attachment.type == "queued_command" and .attachment.commandMode == "prompt"
         then {id: .uuid, who: "you", text: (.attachment.prompt | words)}
+      elif .type == "stream_event" and .event.type == "content_block_delta" and .uuid
+        then {id: .uuid, who: "agent", text: (.event.delta.text // "")}
       else empty end
     | select(.text != "")
     | if .text | contains("<system-reminder>") then .text |= gsub("<system-reminder>.*?</system-reminder>"; ""; "m") else . end

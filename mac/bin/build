@@ -19,7 +19,7 @@ blood test
 blood lint
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 blood build call.main --release -o "$APP/Contents/MacOS/bloodline"
-cp bin/backend bin/room-join bin/earlier bin/bloodline voice/speaker.py voice/prompt.txt tools/blood-browser tools/blood-browser-NOTICES.txt "$APP/Contents/Resources/"
+cp bin/backend bin/on-call bin/room-join bin/earlier bin/bloodline voice/speaker.py voice/prompt.txt tools/blood-browser tools/blood-browser-NOTICES.txt "$APP/Contents/Resources/"
 cp art/Bloodline.icns "$APP/Contents/Resources/Bloodline.icns"
 cp ../web/board.html board/host.js "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<'P'
@@ -31,7 +31,7 @@ cat > "$APP/Contents/Info.plist" <<'P'
 <key>CFBundleExecutable</key><string>bloodline</string>
 <key>CFBundleIconFile</key><string>Bloodline</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.3.0</string>
+<key>CFBundleShortVersionString</key><string>0.4.0</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>Bloodline listens while you are on a call with your agent.</string>

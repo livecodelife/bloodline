@@ -1,10 +1,11 @@
 #!/bin/bash
 # Runs Claude Code, Hex and the Kokoro voice for one call, until the window closes our stdin.
-# Usage: backend CALL_DIR FOLDER [SESSION_TO_CONTINUE]
+# Usage: backend CALL_DIR FOLDER [SESSION_TO_CONTINUE [guest]]
+# With `guest` it starts no agent: a session that is already open joins with bin/on-call and is the agent.
 set -uo pipefail
 RES="$(cd "$(dirname "$0")" && pwd)" VOICE="${BLOODLINE_VOICE:-$HOME/.local/share/bloodline-voice}"
 HEX="/Applications/Hex.app/Contents/MacOS/hex"; [ -x "$HEX" ] || HEX="$HOME$HEX"
-WORK="$2" RESUME="${3:-}"
+WORK="$2" RESUME="${3:-}" GUEST="${4:-}"
 # Your own default permission mode if you have set one, and auto if not.
 MODE="${VOICE_CALL_MODE:-$(/usr/bin/jq -r '.permissions.defaultMode // "auto"' "$HOME/.claude/settings.json" 2>/dev/null || echo auto)}"
 SELF="$(cd "$(dirname "$0")/.." && pwd)/MacOS/bloodline"
@@ -19,7 +20,7 @@ exec 3<>agent.in 4<>voice.in 5<>hear.in     # keep them open between messages
 export PATH="$(/bin/zsh -lc 'print -r -- $PATH' 2>/dev/null || echo "$PATH"):$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
 CLAUDE="$(command -v claude || true)"
 tell() { /usr/bin/jq -nc --arg t "$1" '{type: "bloodline", text: $t}' >>agent.jsonl; }      # the window shows it
-[ -n "$CLAUDE" ] || tell "Claude Code is not installed on this Mac. Get it from claude.com/claude-code, sign in once, and open Bloodline again."
+[ -n "$CLAUDE$GUEST" ] || tell "Claude Code is not installed on this Mac. Get it from claude.com/claude-code, sign in once, and open Bloodline again."
 [ -x "$HEX" ] || tell "Hex is not installed, so you can type but not talk. Get it from anoma.ly/hex, open it once, and open Bloodline again."
 
 # The terminal's hands-free mode would hear this call too.
@@ -47,6 +48,24 @@ SPEAKER=$!
 ) <&5 3>&- 4>&- 5>&- &
 EARS=$!
 
+if [ -n "$GUEST" ]; then
+  : > queue; echo $$ > backend.pid
+  ( I=0
+    while IFS= read -r LINE; do                  # the window shows what you said at once; the session gets it from `queue`
+      I=$((I + 1))
+      /usr/bin/jq -c --arg u "${CALL##*/}-$I" 'select(.type == "user") | . + {isReplay: true, uuid: $u}' <<<"$LINE" >>agent.jsonl
+      printf '%s\n' "$LINE" >>queue
+    done
+  ) <&3 3>&- 4>&- 5>&- &
+  AGENT=$!
+  ( LATE=0
+    while sleep 1; do
+      if [ "$(wc -l <queue)" -gt "$(cat shown 2>/dev/null || echo 0)" ]; then LATE=$((LATE + 1)); else LATE=0; fi
+      [ "$LATE" != 20 ] || tell "Your agent is not listening right now. It gets this when it is back. If that takes long, ask it in its own session to go on with the call."
+    done
+  ) 3>&- 4>&- 5>&- &
+  WATCH=$!
+else
 (
   cd "$WORK" || exit 1
   VOICE_CALL=1 exec "$CLAUDE" -p \
@@ -70,6 +89,7 @@ AGENT=$!
   echo '{"type":"voice_call"}' >>agent.jsonl
 ) 3>&- 4>&- 5>&- &
 WATCH=$!
+fi
 
 # What was said before, for the window to show above this call.
 if [ -n "$RESUME" ]; then
@@ -79,4 +99,4 @@ fi
 cat >/dev/null                              # returns when the window is gone
 kill "$WATCH" "$AGENT" "$SPEAKER" "$EARS" 2>/dev/null
 wait 2>/dev/null
-rm -f agent.in voice.in hear.in skip heard-* audio-* part-*
+rm -f backend.pid listener waits used queue shown finished agent.in voice.in hear.in skip heard-* audio-* part-*

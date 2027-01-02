@@ -132,7 +132,7 @@ fn probe(dir: str, auto: bool) -> u8 needs { Mac, std.sys.Fs, std.sys.Clock, std
     s.c.picked = .None
     s.c.recent.clear()
     press(mut r, mut s, button(["left", "controls", "join"]))
-    if !report(r, "join opens the microphone", s.c.joined, s.c) { Mac.stop(); r.sh.close(); return 1 }
+    if !report(r, "join starts the call", s.c.joined, s.c) { Mac.stop(); r.sh.close(); return 1 }
     let _ = run_until(mut r, mut s, 1000, { _ => false })
 
     if !report(r, "it says it is on the line", run_until(mut r, mut s, 10_000, { c => speaking(c) }), s.c) { Mac.stop(); r.sh.close(); return 1 }
@@ -453,4 +453,66 @@ fn probe_rooms(dir: str) -> u8 needs { Mac, std.sys.Fs, std.sys.Clock, std.sys.S
     Mac.board_wait(0.5)
     r.sh.close()
     if ok { 0 } else { 1 }
+}
+
+priv fn agent_said(c: Call, text: str) -> bool {
+    for l in c.lines { if l.who == .Agent && l.text == text { return true } }
+    false
+}
+
+/// A call whose agent is a session that is already open. `bin/probe DIR guest` plays that session, with bin/on-call.
+fn probe_guest(dir: str) -> u8 needs { Mac, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, ui.WindowHost, std.sys.Random } {
+    let sh = ui.Window.open(960.0, 620.0, "Bloodline self-test", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2 }
+    let r = Rig { w: ui.Scene.open<Msg>(256, 960.0, 620.0), sh: move sh, dir: dir.clone(), t0: std.sys.Clock.now() }
+    Mac.volume(0.0)
+    let s = Seat { c: Call { dir: dir.clone(), deaf: true, place: dir.clone() } }
+    let lines: Vec<std.sys.PipeChild> = Vec.new()
+    let good = guest_call(mut r, mut s, mut lines) catch { std.sys.IoError { .. } => false }
+    Mac.stop()
+    for l in move lines { let _ = std.sys.PipeChild.close_exit(move l) catch { std.sys.IoError { .. } => .Unknown } }
+    let list = recent_calls("")
+    good = report(r, "the call is in the list, by its first words", list.len() == 1 && list[0].title.starts_with("What is *this*?") && list[0].dirs[0] == s.c.dir, s.c) && good
+    r.sh.close()
+    if good { 0 } else { 1 }
+}
+
+priv fn guest_call(mut r: Rig, mut s: Seat, mut lines: Vec<std.sys.PipeChild>) -> bool needs { Mac, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, ui.WindowHost, std.sys.Random } fails { std.sys.IoError } {
+    let good = true
+    let _ = run_until(mut r, mut s, 200, { _ => false })
+    picture(mut r, "g0-ready")?
+    press(mut r, mut s, button(["left", "controls", "connect"]))
+    good = report(r, "Connect an agent asks for a call with a guest", s.c.swap == .Some(true), s.c) && good
+    good = report(r, "that call opens", swap_agent(mut s.c, true, mut lines) && inviting(s.c), s.c) && good
+    s.asked.send(.Wait)
+    ui.dispatch_with(mut r.w, mut s, .Edit(""), seat_draw, seat_on)
+    let _ = run_until(mut r, mut s, 500, { _ => false })
+    picture(mut r, "g1-invite")?
+    press(mut r, mut s, button(["right", "do", "copy"]))
+    let clip: [u8; 2048] = [0u8; 2048]
+    let n = Mac.log_copied(mut clip)
+    let pasted = if n > 0 { std.text.from_utf8_lossy(clip[0..n.to_u64()]) } else { "" }
+    good = report(r, "Copy puts the line on the clipboard", pasted == s.c.invite && s.c.copied && pasted.contains("/on-call' "), s.c) && good
+    good = report(r, "nothing starts before the session joins", !s.c.joined && !s.c.here, s.c) && good
+    std.sys.Fs.write_atomic(std.path.join(r.dir, "invite"), std.bytes.of_str(pasted))?
+    good = report(r, "the call starts when it joins", run_until(mut r, mut s, 8000, { c => c.joined }), s.c) && good
+    good = report(r, "it says hello", run_until(mut r, mut s, 8000, { c => agent_said(c, "Hello from the session.") }), s.c) && good
+    s.c.typed = "What is *this*?\nSay \"it\" & 'that'."
+    press(mut r, mut s, button(["right", "type", "send"]))
+    good = report(r, "what you say shows at once", run_until(mut r, mut s, 1500, { c => was_said(c, "What is *this*?\nSay \"it\" & 'that'.") && c.busy }), s.c) && good
+    good = report(r, "its answer arrives, and it is free again", run_until(mut r, mut s, 9000, { c => agent_said(c, "You said: What is *this*? Say \"it\" & 'that'.") && !c.busy }), s.c) && good
+    good = report(r, "its answer is spoken", run_until(mut r, mut s, 20000, { c => c.next_say > 2 && c.next_play == c.next_say }), s.c) && good
+    good = report(r, "its card is on the board", run_until(mut r, mut s, 3000, { c => c.cards == 1 }), s.c) && good
+    picture(mut r, "g2-call")?
+    s.c.typed = "Work for a while"
+    press(mut r, mut s, button(["right", "type", "send"]))
+    let _ = run_until(mut r, mut s, 6000, { c => agent_said(c, "On it.") })
+    good = report(r, "it can speak and go on working", agent_said(s.c, "On it.") && s.c.busy, s.c) && good
+    press(mut r, mut s, button(["left", "controls", "stop"]))
+    good = report(r, "Stop reaches it", run_until(mut r, mut s, 6000, { c => !c.busy }), s.c) && good
+    s.c.typed = "Please leave"
+    press(mut r, mut s, button(["right", "type", "send"]))
+    good = report(r, "it can leave", run_until(mut r, mut s, 6000, { c => c.dead }), s.c) && good
+    good = report(r, "and come back with the same line", run_until(mut r, mut s, 9000, { c => !c.dead && !c.busy }), s.c) && good
+    good
 }
