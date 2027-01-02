@@ -1,6 +1,7 @@
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
 #include "board_mac.h"
+#import "saves_mac.h"
 
 static const CGFloat WIDTH = 420;
 
@@ -15,11 +16,14 @@ static const CGFloat WIDTH = 420;
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
 @end
 
-@interface VCBoard : NSObject <WKNavigationDelegate, WKScriptMessageHandler>
+@interface VCBoard : NSObject <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKScriptMessageHandlerWithReply>
 @property (retain) VCBoardPanel *panel;
 @property (retain) WKWebView *web;
 @property (retain) NSString *state;
 @property (retain) NSMutableArray<NSString *> *removed, *said;
+@property (retain) NSMutableArray *hands, *waiting;     // what you did, each with who to answer; and those being done
+@property (retain) NSString *files;                    // the folder for pictures, videos and files
+@property (retain) VCSaves *saves;
 @property (assign) NSWindow *parent;
 @property BOOL loaded, hide, placing, wide;            // wide: one card fills the screen
 @property NSRect before, made;                         // the call window, before and after making room
@@ -30,13 +34,20 @@ static const CGFloat WIDTH = 420;
     if (!(self = [super init])) return nil;
     self.removed = [NSMutableArray array];
     self.said = [NSMutableArray array];
+    self.hands = [NSMutableArray array];
+    self.waiting = [NSMutableArray array];
     WKWebViewConfiguration *c = [[WKWebViewConfiguration new] autorelease];
     c.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
     // Only the page itself can reach this; cards run in sandboxed frames of their own.
     [c.userContentController addScriptMessageHandler:self name:@"board"];
+    [c.userContentController addScriptMessageHandlerWithReply:self contentWorld:WKContentWorld.pageWorld name:@"boardwork"];
+    NSString *host = [NSBundle.mainBundle pathForResource:@"host" ofType:@"js"];
+    NSString *script = host ? [NSString stringWithContentsOfFile:host encoding:NSUTF8StringEncoding error:nil] : nil;
+    if (script) [c.userContentController addUserScript:[[[WKUserScript alloc] initWithSource:script injectionTime:WKUserScriptInjectionTimeAtDocumentEnd forMainFrameOnly:YES] autorelease]];
     NSRect r = NSMakeRect(0, 0, WIDTH, 620);
     self.web = [[[VCBoardWeb alloc] initWithFrame:r configuration:c] autorelease];
     self.web.navigationDelegate = self;
+    self.web.UIDelegate = self;
     self.web.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     self.panel = [[[VCBoardPanel alloc] initWithContentRect:r styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
                                                    backing:NSBackingStoreBuffered defer:NO] autorelease];
@@ -45,6 +56,8 @@ static const CGFloat WIDTH = 420;
     self.panel.title = @"Bloodline board";
     self.panel.backgroundColor = [NSColor colorWithSRGBRed:0.102 green:0.094 blue:0.090 alpha:1];
     self.panel.contentView = self.web;
+    self.saves = [[VCSaves new] autorelease];
+    self.saves.window = self.panel;
     // The same going back: after using the board, one click in the call window is enough.
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *e) {
         if (self.panel.keyWindow && self.parent && e.window == self.parent) [self.parent makeKeyWindow];
@@ -59,8 +72,39 @@ static const CGFloat WIDTH = 420;
 // The page and its cards' own text load; nothing may go anywhere else.
 - (void)webView:(WKWebView *)w decidePolicyForNavigationAction:(WKNavigationAction *)a decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
     NSString *u = a.request.URL.absoluteString;
+    // A picture, video or file, which the page made ready to save. Cards are in frames that may not.
+    if (a.shouldPerformDownload && a.sourceFrame.isMainFrame && [a.request.URL.scheme isEqual:@"blob"]) { decide(WKNavigationActionPolicyDownload); return; }
     BOOL own = a.targetFrame && ([u isEqual:@"about:blank"] || [u isEqual:@"about:srcdoc"]);
     decide(own ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+}
+- (void)webView:(WKWebView *)w navigationAction:(WKNavigationAction *)a didBecomeDownload:(WKDownload *)d { d.delegate = self.saves; }
+- (void)webView:(WKWebView *)w runOpenPanelWithParameters:(WKOpenPanelParameters *)o initiatedByFrame:(WKFrameInfo *)f completionHandler:(void (^)(NSArray<NSURL *> *))done {
+    if (f.isMainFrame) [self.saves choose:o then:done]; else done(nil);
+}
+// The page asks for a file's bytes, or says what you did on the board.
+- (void)userContentController:(WKUserContentController *)u didReceiveScriptMessage:(WKScriptMessage *)m replyHandler:(void (^)(id, NSString *))reply {
+    NSDictionary *d = [m.body isKindOfClass:NSDictionary.class] ? m.body : nil;
+    if (!m.frameInfo.isMainFrame || !d || !self.files) { reply(nil, @"That did not work."); return; }
+    NSString *get = [d[@"get"] isKindOfClass:NSString.class] ? d[@"get"] : nil;
+    if (get) {
+        NSString *path = nil;
+        if ([get rangeOfString:@"^[0-9a-f]{32}$" options:NSRegularExpressionSearch].location != NSNotFound)
+            for (NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:self.files error:nil]) if ([f hasPrefix:[get stringByAppendingString:@"."]]) path = [self.files stringByAppendingPathComponent:f];
+        NSData *b = path ? [NSData dataWithContentsOfFile:path] : nil;
+        if (b) reply([b base64EncodedStringWithOptions:0], nil); else reply(nil, @"That file is gone.");
+        return;
+    }
+    NSMutableDictionary *x = [NSMutableDictionary dictionary];
+    for (NSString *k in @[@"do", @"id", @"card", @"title", @"content", @"page"]) if ([d[k] isKindOfClass:NSString.class]) x[k] = d[k];
+    if ([d[@"data"] isKindOfClass:NSString.class]) {
+        NSString *id_ = [[NSUUID.UUID.UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""] lowercaseString];
+        NSData *b = [[[NSData alloc] initWithBase64EncodedString:d[@"data"] options:0] autorelease];
+        [NSFileManager.defaultManager createDirectoryAtPath:self.files withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions: @0700} error:nil];
+        if (!b || ![b writeToFile:[self.files stringByAppendingPathComponent:[id_ stringByAppendingString:@".new"]] atomically:YES]) { reply(nil, @"That could not be saved."); return; }
+        x[@"id"] = id_;
+    }
+    if (self.hands.count >= 100) { reply(nil, @"That is too much at once."); return; }
+    [self.hands addObject:@[[NSJSONSerialization dataWithJSONObject:x options:0 error:nil], [[reply copy] autorelease]]];
 }
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)w {
     self.loaded = self.wide = NO;
@@ -71,6 +115,12 @@ static const CGFloat WIDTH = 420;
     if (m.frameInfo.isMainFrame && m.body == NSNull.null) self.hide = YES;
     if (m.frameInfo.isMainFrame && [m.body isKindOfClass:NSString.class] && self.removed.count < 100) [self.removed addObject:[@"r" stringByAppendingString:m.body]];
     if (!m.frameInfo.isMainFrame || ![m.body isKindOfClass:NSDictionary.class]) return;
+    // You have seen this address and pressed Open.
+    NSURL *open = [m.body[@"open"] isKindOfClass:NSString.class] ? [NSURL URLWithString:m.body[@"open"]] : nil;
+    if (open.host && ([open.scheme isEqual:@"https"] || [open.scheme isEqual:@"http"])) {
+        NSString *to = NSProcessInfo.processInfo.environment[@"BLOODLINE_OPENED"];      // for tests: write it down instead
+        if (to) [open.absoluteString writeToFile:to atomically:YES encoding:NSUTF8StringEncoding error:nil]; else [NSWorkspace.sharedWorkspace openURL:open];
+    }
     id wide = m.body[@"wide"], send = m.body[@"send"], pages = m.body[@"pages"];
     if ([pages isKindOfClass:NSDictionary.class] && [NSJSONSerialization isValidJSONObject:pages] && self.removed.count < 100) {
         NSData *d = [NSJSONSerialization dataWithJSONObject:pages options:0 error:nil];
@@ -81,7 +131,7 @@ static const CGFloat WIDTH = 420;
 }
 - (void)push {
     if (!self.loaded || !self.state) return;
-    [self.web callAsyncJavaScript:@"board.set(JSON.parse(state))" arguments:@{@"state": self.state} inFrame:nil
+    [self.web callAsyncJavaScript:@"host.set(JSON.parse(state))" arguments:@{@"state": self.state} inFrame:nil
                    inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
 }
 - (void)place {
@@ -156,6 +206,32 @@ int32_t vc_board_event(uint8_t *out, size_t cap) {
     }
     return got;
 }
+void vc_board_files(const uint8_t *folder, size_t n) {
+    NSString *s = [[NSString alloc] initWithBytes:folder length:n encoding:NSUTF8StringEncoding];
+    on_main(^{ if (![board().files isEqual:s]) { board().files = s; [board().hands removeAllObjects]; } [s release]; });
+}
+int32_t vc_board_hand(uint8_t *out, size_t cap) {
+    if (!NSThread.isMainThread || !board().hands.count) return 0;
+    int32_t n;
+    @autoreleasepool {
+        NSArray *h = [[board().hands[0] retain] autorelease];
+        NSData *d = h[0];
+        n = (int32_t)d.length;
+        if (d.length <= cap) { memcpy(out, d.bytes, d.length); [board().waiting addObject:h[1]]; [board().hands removeObjectAtIndex:0]; }
+    }
+    return n;
+}
+void vc_board_done(const uint8_t *why, size_t n) {
+    NSString *s = [[NSString alloc] initWithBytes:why length:n encoding:NSUTF8StringEncoding];
+    on_main(^{
+        if (board().waiting.count) {
+            void (^reply)(id, NSString *) = [[board().waiting[0] retain] autorelease];
+            [board().waiting removeObjectAtIndex:0];
+            if (s.length) reply(nil, s); else reply(@"", nil);
+        }
+        [s release];
+    });
+}
 int32_t vc_board_said(uint8_t *out, size_t cap) {
     if (!NSThread.isMainThread) return -1;
     int32_t got = -1;
@@ -168,6 +244,17 @@ int32_t vc_board_said(uint8_t *out, size_t cap) {
     }
     return got;
 }
+void vc_board_run(const uint8_t *js, size_t n, const uint8_t *out, size_t out_n) {
+    NSString *s = [[NSString alloc] initWithBytes:js length:n encoding:NSUTF8StringEncoding], *o = [[NSString alloc] initWithBytes:out length:out_n encoding:NSUTF8StringEncoding];
+    on_main(^{
+        board().saves.chosen = o.stringByDeletingLastPathComponent;
+        [board().web callAsyncJavaScript:s arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id r, NSError *e) {
+            [[NSString stringWithFormat:@"%@", r ?: e.userInfo[@"WKJavaScriptExceptionMessage"] ?: e] writeToFile:o atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            [o release];
+        }];
+        [s release];
+    });
+}
 int32_t vc_board_width(void) { return (int32_t)NSWidth(board().panel.frame); }
 void vc_board_picture(const uint8_t *path, size_t n) {
     NSString *p = [[NSString alloc] initWithBytes:path length:n encoding:NSUTF8StringEncoding];
@@ -178,7 +265,7 @@ void vc_board_picture(const uint8_t *path, size_t n) {
             [p release];
         }];
         // What the cards came out as, for the test to read.
-        [board().web evaluateJavaScript:@"JSON.stringify([...document.querySelectorAll('.card')].map(c => [c.querySelector('span').textContent, c.querySelector('iframe').offsetHeight]))"
+        [board().web evaluateJavaScript:@"JSON.stringify([...document.querySelectorAll('.card')].map(c => [c.querySelector('.name').textContent, c.querySelector('iframe,video,.file').offsetHeight]))"
                       completionHandler:^(id r, NSError *e) {
             [[r ?: e description] writeToFile:[p stringByAppendingString:@".txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
         }];

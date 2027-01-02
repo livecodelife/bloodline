@@ -8,7 +8,9 @@ mkdir -p "$OUT/work"; rm -f "$OUT/work/probe.txt" "$OUT/work/risky.txt" "$OUT/wo
 DIR="$(mktemp -d "$OUT/call.XXXXXX")"
 if [ "${2:-}" = scroll ]; then perl -e 'alarm 45; exec @ARGV' "$APP/MacOS/bloodline" --probe-scroll "$DIR"; exit; fi
 if [ "${2:-}" = board ]; then
-  PIC="$PWD/../web/icon.png" /usr/bin/python3 -I - <<'P' | "$APP/MacOS/bloodline" --board "$DIR"
+  # The smallest film there is to play.
+  ffmpeg -loglevel error -f lavfi -i color=red:s=64x64:d=1 -pix_fmt yuv420p -y "$DIR/film.mp4" || { echo "This test needs ffmpeg." >&2; exit 1; }
+  FILM="$DIR/film.mp4" PIC="$PWD/../web/icon.png" /usr/bin/python3 -I - <<'P' | "$APP/MacOS/bloodline" --board "$DIR"
 import json
 def m(i, method, **p): print(json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": p}))
 def put(i, id, title, kind, content): m(i, "tools/call", name="put_card", arguments=dict(id=id, title=title, kind=kind, content=content))
@@ -24,6 +26,7 @@ const i=new Image();i.onload=()=>say('image','REACHED');i.onerror=()=>say('image
 try{parent.document.title;say('page','REACHED')}catch(e){say('page','blocked')}
 say('host', window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.board?'present':'absent');
 try{window.webkit.messageHandlers.board.postMessage('')}catch(e){}
+try{window.webkit.messageHandlers.boardwork.postMessage({do:'note',id:'',title:'FORGED',content:'x',page:''}).then(()=>say('app','REACHED'),()=>say('app','blocked'))}catch(e){say('app','blocked')}
 setTimeout(()=>{location.href='https://example.com/?leak'},300);setTimeout(()=>say('still here','yes'),1200)""")
 put(3, "plan", "Plan", "markdown", "## Today\n- [x] Recap on joining\n- [ ] **Board**\n  - nested `code <b>`\n\n| Check | Result |\n|---|---|\n| Build | passed |\n| Tests | 16 |")
 put(4, "bars", "A small chart", "html", "<style>i{display:block;height:14px;margin:6px 0;background:#4a6fb5;border-radius:4px}</style><i style='width:80%'></i><i style='width:45%'></i><i style='width:62%'></i>")
@@ -31,10 +34,13 @@ put(5, "live", "Runs JavaScript", "javascript", "let n=0; root.textContent='0'; 
 import os
 put(11, "pic", "A picture", "image", os.environ["PIC"])
 put(12, "notpic", "Not a picture", "image", "/etc/hosts")
+put(13, "film", "A film", "video", os.environ["FILM"])
+m(14, "tools/call", name="read_board", arguments={"id": "film"})
+put(15, "nofilm", "Not a film", "video", "/etc/hosts")
 m(7, "tools/call", name="put_card", arguments={"id": "bad", "title": "x", "kind": "exe", "content": ""})
 m(8, "tools/call", name="read_board", arguments={})
 P
-  perl -e 'alarm 30; exec @ARGV' "$APP/MacOS/bloodline" --probe-board "$DIR"; echo "$DIR/board.png"; cat "$DIR/board.png.txt"; exit
+  BLOODLINE_OPENED="$DIR/opened" perl -e 'alarm 90; exec @ARGV' "$APP/MacOS/bloodline" --probe-board "$DIR"; echo "$DIR/board.png"; cat "$DIR/board.png.txt"; exit
 fi
 if [ "${2:-}" = rooms ]; then     # needs a rooms server: ROOMS=http://127.0.0.1:PORT
   echo "$ROOMS" > "$DIR/shared-rooms-server"

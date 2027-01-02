@@ -28,9 +28,13 @@ priv extern service Mac {
     fn mute(on: i32) = "vc_audio_mute"
     fn board_show(on: i32) = "vc_board_show"
     fn board_set(json: [u8]) = "vc_board_set"
+    fn board_files(folder: [u8]) = "vc_board_files"
+    fn board_hand(mut out: [u8]) -> i32 = "vc_board_hand"
+    fn board_done(why: [u8]) = "vc_board_done"
     fn board_event(mut out: [u8]) -> i32 = "vc_board_event"
     fn board_said(mut out: [u8]) -> i32 = "vc_board_said"
     fn board_press(js: [u8]) = "vc_board_press"
+    fn board_run(js: [u8], out: [u8]) = "vc_board_run"
     fn board_width() -> i32 = "vc_board_width"
     fn board_wait(seconds: f64) = "vc_board_wait"
     fn board_picture(path: [u8]) = "vc_board_picture"
@@ -428,11 +432,25 @@ fn earlier_lines(text: str) -> Vec<Line> {
 }
 
 /// Pass on what agents changed on the board, what you removed from it, and what you clicked. The first card opens it.
-fn look_at_board(mut c: Call) needs { Mac, std.sys.Fs } {
+fn look_at_board(mut c: Call) needs { Mac, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    Mac.board_files(std.bytes.of_str(files_in(c.dir)))
+    // What you put up, wrote or renamed. A note can be long, so first ask how long.
+    let few: [u8; 1] = [0u8; 1]
+    let long = Mac.board_hand(mut few)
+    while long > 0 {
+        let all: Vec<u8> = Vec.new()
+        for _ in 0..long.to_u64() { all.push(0u8) }
+        let _ = Mac.board_hand(mut all)
+        let x = std.json.Value.parse(std.text.from_utf8_lossy(all)) catch { std.json.Bad { .. } => .Null }
+        let why = by_hand(c.dir, x) catch { std.sys.IoError { .. } => "That could not be saved." }
+        Mac.board_done(std.bytes.of_str(why))
+        long = Mac.board_hand(mut few)
+    }
     let gone: [u8; 2048] = [0u8; 2048]
     let n = Mac.board_event(mut gone)
     while n >= 0 {
         let id = std.text.from_utf8_lossy(gone[0..n.to_u64()])
+        let lock = std.sys.Fs.lock_path(at(c, "board.lock")) catch { std.sys.IoError { .. } => return }
         let b = read_board(c.dir)
         // A card to remove, or a change to the pages.
         if id.starts_with("p") {
@@ -440,6 +458,8 @@ fn look_at_board(mut c: Call) needs { Mac, std.sys.Fs } {
             let _ = change_pages(mut b, PageChange { what: word(x, "what"), page: word(x, "page"), to: word(x, "to"), id: word(x, "id") })
         } else { b.cards = without(b.cards.clone(), id[1..id.len()]) }
         write_board(c.dir, b) ?? ()
+        sweep(c.dir, b)
+        std.sys.Fs.Lock.release(move lock)
         n = Mac.board_event(mut gone)
     }
     if n == -2 { c.board = false; Mac.board_show(0) }
@@ -584,7 +604,7 @@ fn open_rooms(mut c: Call) needs { Mac, std.sys.Fs } {
     Mac.rooms_open(std.bytes.of_str(rooms_server(c.shared_setting)), std.bytes.of_str(session), std.bytes.of_str(c.place))
 }
 
-fn on(mut c: Call, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { Mac, std.sys.Fs } {
+fn on(mut c: Call, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { Mac, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     match move msg {
         .Join => if !c.joined {
             if c.walkie { c.muted = true }
@@ -921,7 +941,7 @@ fn show_lines(w: ui.Scene<Msg>, c: Call, mut seen: Shown) needs { Mac } {
 
 /// `ui.run`, plus joining by itself when the call was started from a terminal or a session, and
 /// moving to an earlier call when one is clicked. `first` is sent as if you had done it.
-fn run_window(move state: Call, move first: Option<Msg>, mut lines: Vec<std.sys.PipeChild>) -> u8 needs { Mac, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, ui.WindowHost } {
+fn run_window(move state: Call, move first: Option<Msg>, mut lines: Vec<std.sys.PipeChild>) -> u8 needs { Mac, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, ui.WindowHost, std.sys.Random } {
     let c = move state
     let sh = ui.Window.open(960.0, 620.0, "Bloodline", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2 }

@@ -248,6 +248,7 @@
   }
   const post = m => window.webkit?.messageHandlers?.board?.postMessage(m)
   const board = window.board = {
+    say: e => { say(e); quiet = setTimeout(() => say(''), 15000) },
     onwide: on => post({wide: on}),
     onsend: (id, title, text) => post({send: `I clicked on the card "${title}": ${text}`}),
     onopen: url => window.webkit?.messageHandlers?.board ? post({open: url}) : window.open(url, '_blank', 'noopener,noreferrer'),

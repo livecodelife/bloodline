@@ -1,6 +1,7 @@
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
 #include "rooms_mac.h"
+#import "saves_mac.h"
 
 // There is no Edit menu, so the keys that would be in it are handled here.
 @interface VCRoomsWeb : WKWebView @end
@@ -20,10 +21,11 @@
 }
 @end
 
-@interface VCRooms : NSObject <NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandlerWithReply>
+@interface VCRooms : NSObject <NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply>
 @property (retain) NSWindow *window;
 @property (retain) WKWebView *web;
 @property (retain) NSURL *home;
+@property (retain) VCSaves *saves;
 @property (retain) NSString *session, *place, *chosen;
 @property BOOL asking;
 @end
@@ -48,6 +50,8 @@
     self.window.contentMinSize = NSMakeSize(420, 480);
     self.window.delegate = self;
     self.window.contentView = self.web;
+    self.saves = [[VCSaves new] autorelease];
+    self.saves.window = self.window;
     [self.window center];
     self.window.frameAutosaveName = @"rooms";
     return self;
@@ -87,30 +91,10 @@
     if (!own && a.navigationType == WKNavigationTypeLinkActivated && a.sourceFrame.isMainFrame && [u.scheme isEqual:@"https"]) [NSWorkspace.sharedWorkspace openURL:u];
     decide(own && a.targetFrame ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
-- (void)webView:(WKWebView *)w navigationAction:(WKNavigationAction *)a didBecomeDownload:(WKDownload *)d { d.delegate = self; }
-- (void)download:(WKDownload *)d decideDestinationUsingResponse:(NSURLResponse *)r suggestedFilename:(NSString *)name completionHandler:(void (^)(NSURL *))to {
-    if (self.chosen) { to([NSURL fileURLWithPath:[self.chosen stringByAppendingPathComponent:name.lastPathComponent]]); return; }      // for tests
-    NSSavePanel *p = [NSSavePanel savePanel];
-    p.nameFieldStringValue = name;
-    p.directoryURL = [NSFileManager.defaultManager URLsForDirectory:NSDownloadsDirectory inDomains:NSUserDomainMask].firstObject;
-    [p beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse m) {
-        // The panel has already asked about replacing a file; WebKit will not write over one.
-        if (m == NSModalResponseOK && [NSFileManager.defaultManager fileExistsAtPath:p.URL.path]) [NSFileManager.defaultManager trashItemAtURL:p.URL resultingItemURL:nil error:nil];
-        to(m == NSModalResponseOK ? p.URL : nil);
-    }];
-}
-- (void)download:(WKDownload *)d didFailWithError:(NSError *)e resumeData:(NSData *)more {
-    if (e.code == NSURLErrorCancelled) return;
-    NSAlert *a = [[NSAlert new] autorelease];
-    a.messageText = @"Could not save the file";
-    a.informativeText = e.localizedDescription ?: @"";
-    [a beginSheetModalForWindow:self.window completionHandler:nil];
-}
+- (void)webView:(WKWebView *)w navigationAction:(WKNavigationAction *)a didBecomeDownload:(WKDownload *)d { self.saves.chosen = self.chosen; d.delegate = self.saves; }
 // Upload files, on the board.
 - (void)webView:(WKWebView *)w runOpenPanelWithParameters:(WKOpenPanelParameters *)o initiatedByFrame:(WKFrameInfo *)f completionHandler:(void (^)(NSArray<NSURL *> *))done {
-    NSOpenPanel *p = [NSOpenPanel openPanel];
-    p.canChooseFiles = YES; p.canChooseDirectories = NO; p.allowsMultipleSelection = o.allowsMultipleSelection;
-    [p beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse r) { done(r == NSModalResponseOK ? p.URLs : nil); }];
+    [self.saves choose:o then:done];
 }
 - (void)webView:(WKWebView *)w requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)o initiatedByFrame:(WKFrameInfo *)f type:(WKMediaCaptureType)t decisionHandler:(void (^)(WKPermissionDecision))decide {
     BOOL ok = f.isMainFrame && t == WKMediaCaptureTypeMicrophone && [o.protocol isEqual:self.home.scheme] && [o.host isEqual:self.home.host];

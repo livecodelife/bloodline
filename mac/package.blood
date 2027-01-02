@@ -11,7 +11,7 @@ Package {
     ffi: .Some { value: Ffi {
         symbols: ["vc_audio_*", "vc_board_*", "vc_log_*", "vc_rooms_*"]
         macos: Link {
-            c_sources: ["audio/audio_mac.c", "audio/mute_mac.m", "board/board_mac.m", "log/log_mac.m", "rooms/rooms_mac.m"]
+            c_sources: ["audio/audio_mac.c", "audio/mute_mac.m", "board/board_mac.m", "log/log_mac.m", "rooms/rooms_mac.m", "rooms/saves_mac.m"]
             include_dirs: ["audio", "board", "log", "rooms"]
             c_flags: ["-std=c23"]
             frameworks: ["AudioToolbox", "CoreAudio", "CoreFoundation", "Foundation", "AVFAudio", "MediaPlayer", "Cocoa", "WebKit"]

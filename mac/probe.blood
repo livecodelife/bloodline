@@ -22,7 +22,7 @@ priv fn seat_on(mut s: Seat, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<
 
 /// Give the app every message the window has sent, and the window what the app asks for in return.
 /// The window only takes requests in reply to a message, so an edit that changes nothing carries them.
-priv fn answer(mut r: Rig, mut s: Seat) needs { Mac, std.sys.Fs } {
+priv fn answer(mut r: Rig, mut s: Seat) needs { Mac, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     while !s.inbox.is_empty() {
         let batch = std.mem.replace(mut s.inbox, Vec.new())
         for m in batch {
@@ -33,7 +33,7 @@ priv fn answer(mut r: Rig, mut s: Seat) needs { Mac, std.sys.Fs } {
     }
 }
 
-priv fn press(mut r: Rig, mut s: Seat, id: ui.Id) needs { Mac, std.sys.Fs } {
+priv fn press(mut r: Rig, mut s: Seat, id: ui.Id) needs { Mac, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     r.w.input_with(mut s, .Activate { id: id }, seat_draw, seat_on)
     answer(mut r, mut s)
 }
@@ -44,7 +44,7 @@ priv fn was_said(c: Call, text: str) -> bool {
 }
 
 /// A real click, at a place in the window.
-priv fn click(mut r: Rig, mut s: Seat, x: f32, y: f32) needs { Mac, std.sys.Fs } {
+priv fn click(mut r: Rig, mut s: Seat, x: f32, y: f32) needs { Mac, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     r.w.input_with(mut s, .Move { x: x, y: y }, seat_draw, seat_on)
     r.w.input_with(mut s, .Down { x: x, y: y }, seat_draw, seat_on)
     r.w.input_with(mut s, .Up { x: x, y: y }, seat_draw, seat_on)
@@ -52,7 +52,7 @@ priv fn click(mut r: Rig, mut s: Seat, x: f32, y: f32) needs { Mac, std.sys.Fs }
 }
 
 /// Run the window for up to `ms`, until `done`.
-priv fn run_until(mut r: Rig, mut s: Seat, ms: u64, done: (Call) -> bool) -> bool needs { Mac, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+priv fn run_until(mut r: Rig, mut s: Seat, ms: u64, done: (Call) -> bool) -> bool needs { Mac, std.sys.Fs, std.sys.Clock, ui.WindowHost, std.sys.Random } {
     let start = std.sys.Clock.now()
     let over = false
     while !over && std.sys.Clock.now() - start < ms * 1_000_000 {
@@ -104,7 +104,7 @@ priv fn append_log(c: Call, lines: str) needs { std.sys.Fs } fails { std.sys.IoE
     std.sys.Fs.write_all(fd, std.bytes.of_str(lines))?
 }
 
-fn probe(dir: str, auto: bool) -> u8 needs { Mac, std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.WindowHost } fails { std.sys.IoError } {
+fn probe(dir: str, auto: bool) -> u8 needs { Mac, std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.WindowHost, std.sys.Random } fails { std.sys.IoError } {
     let sh = ui.Window.open(960.0, 620.0, "Bloodline self-test", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2 }
     let r = Rig { w: ui.Scene.open<Msg>(256, 960.0, 620.0), sh: move sh, dir: dir.clone(), t0: std.sys.Clock.now() }
@@ -235,7 +235,7 @@ fn probe(dir: str, auto: bool) -> u8 needs { Mac, std.sys.Fs, std.sys.Clock, std
 
 /// The transcript keeps up with a long reply as it is written, and stays put once you scroll back.
 /// Needs no agent, voice or microphone.
-fn probe_scroll(dir: str) -> u8 needs { Mac, std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.WindowHost } fails { std.sys.IoError } {
+fn probe_scroll(dir: str) -> u8 needs { Mac, std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.WindowHost, std.sys.Random } fails { std.sys.IoError } {
     let sh = ui.Window.open(960.0, 620.0, "Bloodline self-test", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2 }
     let r = Rig { w: ui.Scene.open<Msg>(256, 960.0, 620.0), sh: move sh, dir: dir.clone(), t0: std.sys.Clock.now() }
@@ -287,11 +287,12 @@ fn probe_scroll(dir: str) -> u8 needs { Mac, std.sys.Fs, std.sys.Clock, std.sys.
     if good { 0 } else { 1 }
 }
 
+priv const HANDS: str = "const d=document,z=ms=>new Promise(f=>setTimeout(f,ms)),card=t=>[...d.querySelectorAll('.card')].find(c=>c.querySelector('.name').textContent.startsWith(t));"
 priv const PICK: str = "(r => [r.x + 40, r.y + 24])([...document.querySelectorAll('.card')].find(c => c.textContent.startsWith('Pick one')).querySelector('iframe').getBoundingClientRect())"
 priv const WIDEN: str = "(r => [r.x + r.width / 2, r.y + r.height / 2])([...document.querySelectorAll('.card')].find(c => c.textContent.startsWith('Sneaky')).querySelector('.widen').getBoundingClientRect())"
 
 /// Shows the board that is already in `dir`, adds a card by itself, and saves a picture.
-fn probe_board(dir: str) -> u8 needs { Mac, std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.WindowHost } fails { std.sys.IoError } {
+fn probe_board(dir: str) -> u8 needs { Mac, std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.WindowHost, std.sys.Random } fails { std.sys.IoError } {
     let sh = ui.Window.open(960.0, 620.0, "Bloodline self-test", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2 }
     let r = Rig { w: ui.Scene.open<Msg>(256, 960.0, 620.0), sh: move sh, dir: dir.clone(), t0: std.sys.Clock.now() }
@@ -342,6 +343,41 @@ fn probe_board(dir: str) -> u8 needs { Mac, std.sys.Fs, std.sys.Clock, std.sys.S
     let pieces: u64 = 0
     for _ in only.split(",0]") { pieces += 1 }
     ok = report(r, "its tab shows that card and no other", pieces == s.c.cards && s.c.cards > 2, s.c) && ok
+    // What you do yourself.
+    let steps: Vec<(str, str, str)> = [
+        ("a picture from the agent shows", "${HANDS}board.show('Board');await z(900);return card('A picture').querySelector('iframe').srcdoc.includes('data:image/png;base64,')", "1")
+        ("a video plays, and only once you look at its page", "${HANDS}board.show('Board');const v=card('A film').querySelector('video');for(let i=0;i<40&&!v.readyState;i++)await z(100);return v.videoWidth+'x'+v.videoHeight+' '+v.src.slice(0,5)", "64x64 blob:")
+        ("you can write a note", "${HANDS}await board.hands.note({id:'',title:'Todo',content:'- milk',page:'Board'});await z(700);return card('Todo').querySelector('iframe').srcdoc.includes('milk')+' '+card('Todo').querySelector('.edit').hidden", "true false")
+        ("and change it", "${HANDS}card('Todo').querySelector('.edit').click();d.getElementById('words').value='- tea';d.getElementById('write').requestSubmit();await z(1200);return card('Todo').querySelector('iframe').srcdoc.includes('tea')+' '+d.getElementById('write').hidden", "true true")
+        ("a file goes up as a file", "${HANDS}await board.hands.file(new File(['a,b'],'my numbers.csv'),'Board');await z(700);return card('my numbers').querySelector('.file').textContent", "CSV · 3 bytesDownload")
+        ("an empty one does not", "${HANDS}try{await board.hands.file(new File([''],'none.txt'),'Board');return 'went up'}catch(e){return e.message||String(e)}", "none.txt is empty.")
+        ("a picture shows as one", "${HANDS}const c=d.createElement('canvas');c.width=c.height=20;const b=await new Promise(f=>c.toBlob(f));await board.hands.file(new File([b],'dot.png'),'Board');await z(1200);return card('dot.png').querySelector('iframe').srcdoc.includes('data:image/png')", "1")
+        ("a card can be renamed", "${HANDS}card('Plan').querySelector('.name').click();card('').querySelector||0;const f=d.querySelector('.card h2 form');f.querySelector('input').value='Our plan';f.requestSubmit();await z(1000);return !!card('Our plan')", "1")
+        ("a file is saved as it was", "${HANDS}[...card('my numbers').querySelectorAll('button')].find(b=>b.textContent==='Download').click();await z(1200);return 1", "1")
+        ("a link opens in the browser", "board.onopen('https://example.com/a?b=1');board.onopen('file:///etc/hosts');return 1", "1")
+        ("only a design can be brought back", "${HANDS}await board.onreturn('pic',new File(['x'],'a.bleed'));return d.getElementById('sending').textContent.slice(0,31)", "That is not a Bleed design. In ")
+    ]
+    for i in 0..steps.len() {
+        let out = std.path.join(dir, "js-${i}")
+        Mac.board_run(std.bytes.of_str(steps[i].1), std.bytes.of_str(out))
+        let got = ""
+        for _ in 0..40 {
+            Mac.board_wait(0.05)
+            let _ = run_until(mut r, mut s, 150, { _ => false })
+            got = std.sys.Fs.read_text(out) ?? ""
+            if !got.is_empty() { break }
+        }
+        ok = report(r, steps[i].0, got == steps[i].2, s.c) && ok
+        if got != steps[i].2 { std.sys.Stdio.write_out("     got ${got}\n") ?? () }
+    }
+    Mac.board_wait(0.5)
+    ok = report(r, "under its name", (std.sys.Fs.read_text(std.path.join(dir, "my numbers.csv")) ?? "") == "a,b", s.c) && ok
+    ok = report(r, "and nothing but web pages opens", (std.sys.Fs.read_text(std.path.join(dir, "opened")) ?? "") == "https://example.com/a?b=1", s.c) && ok
+    let forged = false
+    for k in read_board(dir).cards { if k.title == "FORGED" { forged = true } }
+    ok = report(r, "a card cannot put anything up as you", !forged, s.c) && ok
+    Mac.board_picture(std.bytes.of_str(std.path.join(dir, "hands.png")))
+    Mac.board_wait(0.7)
     let had = s.c.cards
     let b = read_board(dir)
     b.cards = without(b.cards.clone(), "plan")
@@ -365,7 +401,7 @@ fn probe_board(dir: str) -> u8 needs { Mac, std.sys.Fs, std.sys.Clock, std.sys.S
 }
 
 /// The strip that offers shared rooms, and the rooms' own window, against the server named in `dir`.
-fn probe_rooms(dir: str) -> u8 needs { Mac, std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.WindowHost } fails { std.sys.IoError } {
+fn probe_rooms(dir: str) -> u8 needs { Mac, std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.WindowHost, std.sys.Random } fails { std.sys.IoError } {
     let sh = ui.Window.open(960.0, 620.0, "Bloodline self-test", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2 }
     let r = Rig { w: ui.Scene.open<Msg>(256, 960.0, 620.0), sh: move sh, dir: dir.clone(), t0: std.sys.Clock.now() }

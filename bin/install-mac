@@ -4,7 +4,7 @@
 # Add  -s -- --light   to leave out the natural voice (about 500 MB); the Mac's own voice is used instead.
 #      -s -- --remove  to put the app in the Trash. Your calls stay in ~/Library/Application Support/Bloodline.
 set -euo pipefail
-VERSION=mac-2 SUM=30c1816e98602c8f4f8b29a2677f1dd7e2c9f8a2a855187df372ae29b9070667
+VERSION=mac-3 SUM=8fb0723683ca48b3d530c7898130b93f585ab17524f646026ce7fff05d5c3725
 main() {
   local LIGHT="" REMOVE="" TO="${BLOODLINE_TO:-}" VOICE="$HOME/.local/share/bloodline-voice" FROM A S F
   for A in "$@"; do case "$A" in --light) LIGHT=1 ;; --remove) REMOVE=1 ;; *) echo "Unknown option $A" >&2; exit 2 ;; esac; done

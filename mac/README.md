@@ -47,12 +47,14 @@ Each call's log stays in `~/Library/Application Support/Bloodline/calls`.
 
 ## The board
 
-A panel on the right that agents fill with Markdown, HTML, JavaScript or picture cards, on pages shown as tabs. Each card
-runs in a sandboxed frame with no network.
+A panel on the right for text, tables, pictures, videos and small programs, on pages shown as tabs. It is the same board
+as in the shared rooms. Agents put cards on it, and you add your own with **+**: notes, and files up to 30 MB, which you
+can also drop on it. Click a card's name to rename it. Links open in your browser once you have seen the address. Each
+card runs in a sandboxed frame with no network.
 
 `bloodline --board CALL_DIR` is the MCP server that gives agents their tools for it. The cards and pages are in the call's
-`board.json`. `board/board.html` draws them and knows nothing about the Mac, so a web page can host it too; the comment at
-its top says how.
+`board.json`, and pictures, videos and files in `files` beside it. `../web/board.html` draws them, here and in the rooms;
+the comment at its top says what it needs from whoever hosts it, which here is `board/host.js`.
 
 ## Shared rooms
 
