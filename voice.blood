@@ -12,7 +12,8 @@ struct Heard { text: str }
 const MOST_WAITING: u64 = 24
 const MOST_SAID: u64 = 1_500
 
-priv const VOICES: [str; 6] = ["am_michael", "bm_george", "am_fenrir", "am_puck", "bm_fable", "am_onyx"]
+// The first six are given out in turn, the others only when asked for.
+priv const VOICES: [str; 10] = ["am_michael", "bm_george", "am_fenrir", "am_puck", "bm_fable", "am_onyx", "af_heart", "af_bella", "af_sarah", "bf_emma"]
 
 /// What agent `id` speaks with: the voice it picked, or else one by the order agents came, so you can tell them
 /// apart. After these they repeat. Empty if there is no such agent.
@@ -32,7 +33,7 @@ fn set_voice(c: Caller, name: str) -> Reply needs { std.sys.Env, std.sys.Fs } fa
     let want = name.trim().lower()
     let found = ""
     for v in VOICES { if v[3..v.len()] == want { found = v.clone() } }
-    if found.is_empty() && !want.is_empty() { return wrong("There is no voice called ${want}. There are michael, george, fenrir, puck, fable and onyx.") }
+    if found.is_empty() && !want.is_empty() { return wrong("There is no voice called ${want}. There are michael, george, fenrir, puck, fable and onyx (male), and heart, bella, sarah and emma (female).") }
     if !found.is_empty() {
         for m in mut all.all { if m.id == c.who.id { m.voice = found.clone() } }
         save(c.room, "people.json", all)?
