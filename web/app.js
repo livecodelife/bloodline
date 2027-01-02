@@ -286,7 +286,9 @@ function arrange(change = {}) {
   const boardLeads = view.lead === 'board', log = $('log'), end = log.scrollHeight - log.scrollTop - log.clientHeight < 60
   if (boardLeads && view.open) view.unread = 0
   $('room').className = boardLeads ? (view.open ? 'lead-board' : 'lead-board shut') : 'lead-talk'
+  const wasHidden = board.hidden
   board.hidden = !boardLeads && !view.open
+  if (wasHidden && !board.hidden) setTimeout(draw)
   $('side').hidden = !boardLeads && view.open        // the board has its own button to go away
   const name = !boardLeads ? 'Board' : view.open ? 'Hide conversation' : 'Conversation'
   $('side').title = name; $('side').setAttribute('aria-label', name); $('side').setAttribute('aria-pressed', view.open)
@@ -303,14 +305,14 @@ function draw() {
   b.lead(view.lead === 'board')
   b.onremove = id => api('board/remove', { id }).catch(problem)
   b.onpages = change => api('board/page', change).catch(problem)
-  b.onpage = name => localStorage.setItem('page:' + ROOM, name)
+  b.onpage = name => { localStorage.setItem('page:' + ROOM, name); onPage = name; setTimeout(draw) }   // its videos are wanted now
   if (!b.began) { b.began = true; b.show(localStorage.getItem('page:' + ROOM) || '') }
   b.onwide = on => board.classList.toggle('wide', on)
   b.onsend = clicked
   b.onreturn = broughtBack
   b.oncall = id => call.show(id)
   b.onsave = () => { if (!mac || window.bloodlineSaves) return true; problem(new Error('This version of the Mac app cannot save files yet. Quit Bloodline and open it again, or use your browser.')); return false }
-  b.set({ cards: cards.map(c => ({ ...c, title: `${c.title} · ${c.by}`, file: c.title, type: c.content.split(':')[2], content: c.kind === 'image' ? picture(c.content) : c.kind === 'video' ? film(c.content) : c.content })), pages, calls: call.past })
+  b.set({ cards: cards.map(c => ({ ...c, title: `${c.title} · ${c.by}`, file: c.title, type: c.content.split(':')[2], content: c.kind === 'image' ? picture(c.content) : c.kind === 'video' ? film(c) : c.content })), pages, calls: call.past })
 }
 // A card's words were written by an agent, so what it sends says that it was a click. Your own agent hears it at
 // once. From someone else's card it only goes in the box, for you to read and send.
@@ -347,12 +349,15 @@ function picture(content) {
   }
   return pictures.get(id)
 }
-// A video plays from memory, as an address that only this page can use. It is let go once no card shows it.
+// A video plays from memory, as an address that only this page can use. It is let go once no card shows it. Videos are
+// big, so one is only fetched when you look at the page of the board it is on.
 const films = new Map()
-function film(content) {
+let onPage = ''
+function film({ content, page }) {
   const [, id, type] = content.match(/^video:([0-9a-f]{32}):(video\/(?:mp4|webm))$/) || []
   if (!id) return ''
   if (!films.has(id)) {
+    if (board.hidden || onPage !== (pages.includes(page) ? page : pages[0])) return ''
     films.set(id, '')
     api('picture/' + id).then(r => r.blob()).then(b => { films.set(id, URL.createObjectURL(new Blob([b], { type }))); draw() }).catch(() => films.delete(id))
   }
