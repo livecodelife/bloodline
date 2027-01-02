@@ -203,7 +203,7 @@ const call = (() => {
     if (c) {
       $('call-who').textContent = them.length ? `${and(them)} ${them.length > 1 ? 'are' : 'is'} in a call` : 'A call is going on'
       $('call-long').textContent = `${now() - c.start < 60000 ? 'Just started' : minutes(now() - c.start)[0].toUpperCase() + minutes(now() - c.start).slice(1)}. It is being written down.`
-      $('call-join').disabled = entering; $('call-join').textContent = entering ? 'Joining' : 'Join call'
+      $('call-join').disabled = entering; label('call-join', entering ? 'Joining' : 'Join call')
       $('call-read').hidden = tab === 'call' && shown === c.id
     }
     document.body.classList.toggle('calling', inside); document.body.classList.toggle('ringing', !!c && !inside)
@@ -231,7 +231,7 @@ const call = (() => {
     const s = far.length ? `No sound from ${and(far.map(p => name(p.who)))} yet. Still trying.` : loud.length ? `${and(loud.map(p => name(p.who)))} ${loud.length > 1 ? 'are' : 'is'} speaking` : muted ? 'You are muted' : voice.talking ? 'You are speaking' : inIt.length < 2 ? 'Only you are here so far' : 'Listening'
     if ($('call-state').textContent !== s) $('call-state').textContent = s
     $('call-time').textContent = clock(now() - c.start)
-    $('call-mute').textContent = muted ? 'Unmute' : 'Mute'; $('call-mute').classList.toggle('primary', muted); $('call-mute').setAttribute('aria-pressed', muted)
+    label('call-mute', muted ? 'Unmute' : 'Mute'); $('call-mute').classList.toggle('primary', muted); $('call-mute').setAttribute('aria-pressed', muted)
     const shape = loud.map(p => p.who).join() + (voice.talking && !muted)
     if (told !== shape) { told = shape; for (const li of $('list').children) li.classList.toggle('loud', loud.some(p => p.who === li.dataset.id) || (li.dataset.id === me && voice.talking && !muted)) }
   }

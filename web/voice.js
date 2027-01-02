@@ -226,7 +226,7 @@ const voice = (() => {
     if (!on || m === muted) return
     if (m && hearing) finish()                      // stopping in the middle of a sentence still counts as saying it
     muted = m
-    if (m) { const s = spoke; shut(); deafen(); spoke = s } else { if (walkie) cutIn(); deafen(); try { await open() } catch (e) { muted = true; refused(e) } }
+    if (m) { const s = spoke; shut(); deafen(); spoke = s } else { if (walkie) cutIn(); deafen(); show(); try { await open() } catch (e) { muted = true; refused(e) } }
     show()
   }
   const unheard = e => e.name === 'NotAllowedError' ? 'The browser blocked the microphone. Allow it for this page, then try again.' : e.name === 'NotFoundError' ? 'This device has no microphone.' : e.message
@@ -240,13 +240,17 @@ const voice = (() => {
     worklet = new AudioWorkletNode(ctx, 'mic', { numberOfOutputs: 0 })
     worklet.port.onmessage = e => onBlock(e.data)
   }
+  let joining = false                               // the microphone can take a moment; more clicks meanwhile change nothing
   async function join() {
+    if (joining) return
     if (!navigator.mediaDevices) return problem(new Error('This page needs a secure (https) address to use the microphone.'))
+    joining = true; show()
     try {
       await ears()
       on = true; muted = walkie; deafen()
       if (!muted) await open()
     } catch (e) { on = false; shut(); refused(e) }
+    joining = false
     show()
   }
   function leave() { silence(); on = false; muted = false; shut(); deafen(); show() }
@@ -266,19 +270,19 @@ const voice = (() => {
   function show() {
     $('voice').hidden = calling ? !busyNow() : !available && !busyNow()
     for (const id of ['mic', 'aloud']) $(id).hidden = !available || !!calling
-    $('mic').textContent = on ? 'Leave voice' : 'Join voice'
-    $('mute').hidden = $('walkie').hidden = !on || !!calling
-    $('mute').textContent = walkie ? (muted ? 'Talk' : 'Done') : muted ? 'Unmute' : 'Mute'
+    label('mic', joining ? 'Joining' : on ? 'Leave voice' : 'Join voice')
+    $('mute').hidden = $('walkie').hidden = !on || joining || !!calling
+    label('mute', walkie ? (muted ? 'Talk' : 'Done') : muted ? 'Unmute' : 'Mute')
     $('mute').classList.toggle('primary', on && muted)
-    $('walkie').textContent = `Button to talk: ${walkie ? 'on' : 'off'}`
-    $('aloud').textContent = `Spoken replies: ${aloud ? 'on' : 'off'}`
+    label('walkie', `Button to talk: ${walkie ? 'on' : 'off'}`)
+    label('aloud', `Spoken replies: ${aloud ? 'on' : 'off'}`)
     $('halt').hidden = !busyNow()
     const s = state()
     if ($('voice-state').textContent !== s) $('voice-state').textContent = s
     $('voice-state').dataset.state = hearing ? 'hearing' : playing ? 'speaking' : on && !muted && ready ? 'listening' : ''
   }
   function init() {
-    $('mic').onclick = () => (on ? leave() : join())
+    $('mic').onclick = () => (joining ? undefined : on ? leave() : join())
     $('mute').onclick = () => setMuted(!muted)
     $('walkie').onclick = () => { walkie = !walkie; store('walkie', walkie); if (on) { ready = !walkie; setMuted(walkie) } show() }
     $('aloud').onclick = async () => { aloud = !aloud; store('aloud', aloud); if (aloud) await wake(); else silence(); show() }

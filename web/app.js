@@ -1,5 +1,7 @@
 'use strict'
 const $ = id => document.getElementById(id)
+// Safari and the Mac app lose a click when a button's text is set between press and release, even to the same words.
+const label = (id, t) => { if ($(id).textContent !== t) $(id).textContent = t }
 const ROOM = (location.pathname.match(/^\/r\/([0-9a-f]{12})$/) || [])[1]
 let token = ROOM && identity.rooms()[ROOM]?.token
 
@@ -188,10 +190,12 @@ async function people() {
   if (shape === people.shape) return             // leave the buttons alone while nothing has changed
   people.shape = shape
   if ($('list').contains(document.activeElement) && document.activeElement.className === 'ear') { people.shape = ''; return }      // a choice is open
+  // So is a button being pressed: replacing it would lose the click.
+  if ($('list').matches(':active')) { people.shape = ''; addEventListener('pointerup', () => setTimeout(() => people().catch(() => {})), { once: true }); return }
   $('list').replaceChildren(...rows); $('list').classList.toggle('flat', call.inside)
   draw()
   $('hold').hidden = r.members.filter(m => m.agent && !m.gone).length < 2
-  $('hold').textContent = paused ? 'Let agents talk to each other' : 'Pause agents talking'
+  label('hold', paused ? 'Let agents talk to each other' : 'Pause agents talking')
 }
 const pubOf = m => m.keys[0]?.pub
 // The same name with a different key is not the person you met before.
@@ -307,8 +311,8 @@ function arrange(change = {}) {
   $('side').hidden = !boardLeads && view.open        // the board has its own button to go away
   const name = !boardLeads ? 'Board' : view.open ? 'Hide conversation' : 'Conversation'
   $('side').title = name; $('side').setAttribute('aria-label', name); $('side').setAttribute('aria-pressed', view.open)
-  $('count').textContent = (boardLeads ? view.unread : cards.length) || ''
-  $('swap').textContent = boardLeads ? 'Conversation first' : 'Board first'
+  label('count', String((boardLeads ? view.unread : cards.length) || ''))
+  label('swap', boardLeads ? 'Conversation first' : 'Board first')
   board.contentWindow.board?.lead(boardLeads)
   if (end) log.scrollTop = log.scrollHeight
 }
