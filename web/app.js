@@ -138,10 +138,20 @@ $('enter').onsubmit = async e => {
 
 // ---- the transcript ----
 const log = $('log')
-function said(cls, who, text, speaker) {
+const hour = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }), full = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'short' })
+const dayOf = at => new Date(at).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })
+function stamp(at) { const t = document.createElement('time'), d = new Date(at); t.dateTime = d.toISOString(); t.textContent = hour.format(d); t.title = full.format(d); return t }
+// The day, above the first message of it.
+function daily(into, at) {
+  const day = dayOf(at)
+  if (into.day === day && into.childElementCount) return
+  into.day = day
+  const p = document.createElement('p'); p.className = 'day'; p.textContent = day; into.append(p)
+}
+function said(cls, who, text, speaker, at) {
   const p = document.createElement('p')
   p.className = cls
-  if (who) { const b = document.createElement('b'); b.textContent = who; if (speaker && voice.sayable(text)) b.append(playing(speaker, text)); p.append(b) }
+  if (who) { const b = document.createElement('b'); b.textContent = who; if (speaker && voice.sayable(text)) b.append(playing(speaker, text)); b.append(' ', stamp(at)); p.append(b) }
   let end = 0
   for (const t of who ? tagsIn(text) : []) {
     const s = document.createElement('span'); s.className = 'tag'; s.textContent = text.slice(t.from, t.to)
@@ -149,12 +159,13 @@ function said(cls, who, text, speaker) {
     if (t.id === me && who !== members.get(me)?.name) p.classList.add('forme')
   }
   p.append(text.slice(end))
+  if (!who) p.append(' ', stamp(at))
   return p
 }
-function add(cls, who, text, speaker) {
-  const p = said(cls, who, text, speaker)
+function add(cls, who, text, speaker, at = identity.now()) {
+  const p = said(cls, who, text, speaker, at)
   const near = log.scrollHeight - log.scrollTop - log.clientHeight < 80
-  log.append(p)
+  daily(log, at); log.append(p)
   if (near) log.scrollTop = log.scrollHeight
 }
 function playing(agent, text) {
@@ -402,17 +413,18 @@ function onEvent(e, live) {
   voice.heard(e, live)
   if (e.kind === 'say' && e.from === me) { const to = (e.next?.length ? e.next : e.to).at(-1); if (to) talking = lastAgent = to; else if (tagsIn(e.text).length) talking = ''; hint() }
   if (live && e.from !== me && ['say', 'reply', 'tell'].includes(e.kind) && view.lead === 'board' && !view.open) arrange({ unread: view.unread + 1 })
+  const put = (cls, who, text, speaker) => add(cls, who, text, speaker, e.at)
   const cls = members.get(e.from)?.agent || e.kind === 'reply' ? 'agent' : ''
-  if (!e.genuine) add('bad', e.name, `This did not carry a valid signature, so it may not be from ${e.name}: ${e.text}`)
-  else if (e.kind === 'say' || e.kind === 'reply') add(cls, e.name, e.text, cls && e.from)
-  else if (e.kind === 'tell') add('agent', `${e.name} to ${members.get(e.target)?.name || 'an agent'}`, e.text, e.from)
-  else if (e.kind === 'agree' || e.kind === 'let') add('note', '', agreeNote(e))
-  else if (e.kind === 'pause') add('note', '', e.text === 'on' ? `${e.name} paused agents talking to each other` : `${e.name} let agents talk to each other again`)
-  else if (e.kind === 'act') add('act', '', `${e.name}: ${e.target.slice(1)}${e.text ? ', ' + e.text : ''}`)
-  else if (e.kind === 'note' || e.kind === 'call') { if (e.text) add('note', '', e.text) }
-  else if (e.kind === 'problem') add('bad', e.name, e.text)
-  else if (e.kind === 'join') add('note', '', `${e.name} joined`)
-  else if (e.kind === 'leave') { add('note', '', `${e.name} left`); busy.delete(e.from); settle((_, a) => a.agent === e.from) }
+  if (!e.genuine) put('bad', e.name, `This did not carry a valid signature, so it may not be from ${e.name}: ${e.text}`)
+  else if (e.kind === 'say' || e.kind === 'reply') put(cls, e.name, e.text, cls && e.from)
+  else if (e.kind === 'tell') put('agent', `${e.name} to ${members.get(e.target)?.name || 'an agent'}`, e.text, e.from)
+  else if (e.kind === 'agree' || e.kind === 'let') put('note', '', agreeNote(e))
+  else if (e.kind === 'pause') put('note', '', e.text === 'on' ? `${e.name} paused agents talking to each other` : `${e.name} let agents talk to each other again`)
+  else if (e.kind === 'act') put('act', '', `${e.name}: ${e.target.slice(1)}${e.text ? ', ' + e.text : ''}`)
+  else if (e.kind === 'note' || e.kind === 'call') { if (e.text) put('note', '', e.text) }
+  else if (e.kind === 'problem') put('bad', e.name, e.text)
+  else if (e.kind === 'join') put('note', '', `${e.name} joined`)
+  else if (e.kind === 'leave') { put('note', '', `${e.name} left`); busy.delete(e.from); settle((_, a) => a.agent === e.from) }
   else if (e.kind === 'ask') ask(e)
   else if (e.kind === 'answer') settle(id => id === e.target.slice(e.target.indexOf('/') + 1))
   else if (e.kind === 'working') busy.add(e.from)

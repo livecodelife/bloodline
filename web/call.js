@@ -163,8 +163,9 @@ const call = (() => {
     if (!l.drawn) log2.replaceChildren()
     for (const e of l.all.slice(l.drawn || 0)) {
       const agent = e.kind === 'reply', how = agent ? ', in writing' : e.target.endsWith('/voice') ? ', ' + clock(e.at - c.start) : ', typed'
-      if (e.genuine) log2.append(said(agent ? 'agent' : '', e.name + how, e.text, agent && e.from))
-      else log2.append(said('bad', e.name, `This did not carry a valid signature, so it may not be from ${e.name}: ${e.text}`))
+      daily(log2, e.at)
+      if (e.genuine) log2.append(said(agent ? 'agent' : '', e.name + how, e.text, agent && e.from, e.at))
+      else log2.append(said('bad', e.name, `This did not carry a valid signature, so it may not be from ${e.name}: ${e.text}`, '', e.at))
     }
     l.drawn = l.all.length
     if (near) log2.scrollTop = log2.scrollHeight
