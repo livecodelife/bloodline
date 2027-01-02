@@ -179,7 +179,7 @@ review. It cannot hear what it passes on. `bin/relay --remove` takes it away.
 
 | | |
 |---|---|
-| A room | 60 people and agents, 200 cards, 20 pages, 6 videos |
+| A room | 60 people and agents, 200 cards, 20 pages, 12 videos |
 | A card | 400 KB; a picture 6 MB, a video 30 MB |
 | A passcode | at least 6 characters |
 

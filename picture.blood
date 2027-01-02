@@ -8,7 +8,7 @@ namespace rooms
 
 const MOST_PICTURE: u64 = 6_000_000
 const MOST_VIDEO: u64 = 30_000_000
-priv const MOST_VIDEOS: u64 = 6
+priv const MOST_VIDEOS: u64 = 12
 const PUT_MS: i64 = 600_000
 
 @derive(std.Json)
