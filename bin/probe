@@ -85,6 +85,23 @@ async function main() {
     let sent = 1; while (sent < 20 && (await act(atlas, 'tell', nova.id, 'n' + sent)).code === 204) sent++
     ok('it stops after ten', sent === 10 && (await events(sam)).some(e => e.kind === 'note' && e.text.includes('waiting')))
     await act(sam, 'say', '', 'go on'); ok('and goes on when a person speaks', (await act(atlas, 'tell', nova.id, 'more')).code === 204)
+    // What an agent says in the room reaches another when it answers it, or tags it
+    const newer = k => fetch(U + '/api/events?after=0', { headers: { Authorization: 'Bearer ' + k.token, 'X-Can': 'more' } }).then(r => r.text()), aged = k => { const t = Date.now() / 1000 - 8; fs.utimesSync(path.join(dir, R, 'seen-' + k.id), t, t) }
+    const reply = async (k, text, target = '') => { const id = rnd(8); await act(k, 'reply', target, text, { id }); return (await events(sam)).find(e => e.id === id).to.join() }
+    const q1 = rnd(8); await act(atlas, 'tell', nova.id, 'how many?', { id: q1 }); aged(atlas); await events(atlas); ok('an older connector gets no answers it would lose', await reply(nova, 'Three.', q1) === '')
+    aged(atlas); await newer(atlas); aged(nova); await newer(nova); const q2 = rnd(8); await act(nova, 'reply', q1, 'Three.', { id: q2 }); ok('an answer wakes the agent that asked', (await events(atlas)).find(e => e.id === q2).to.join() === atlas.id && (await tool(atlas, 'read_message', { id: q2 })).content[0].text.includes('Three.'))
+    ok('answering an answer wakes nobody, so that it ends', await reply(atlas, 'Thanks.', q2) === ''); ok('a tag does', await reply(atlas, '@Nova, which ones?') === nova.id && await reply(atlas, 'Nova knows') === '' && await reply(atlas, '@Atlas is me') === '')
+    await act(ana, 'agree', sam.pub, 'no'); ok('but only if both owners agree', await reply(atlas, '@Nova, hello') === '' && await reply(nova, 'Four.', q1) === ''); await act(ana, 'agree', sam.pub, 'yes')
+    let more = 0; while (more < 20 && await reply(atlas, '@Nova, n' + more)) more++; ok('and it stops after ten, like messages', more < 10 && (await act(atlas, 'tell', nova.id, 'x')).code === 403); await act(sam, 'say', '', 'go on')
+    // People talking with someone else's agents
+    const heard = async text => { const id = rnd(8); await act(ana, 'say', '', text, { id }); return (await events(ana)).find(e => e.id === id).to.join() === atlas.id }, told = async () => (await events(ana)).filter(e => e.kind === 'note').at(-1).text
+    aged(atlas); await events(atlas); ok('agreeing that agents talk does not let a person in', !await heard('@Atlas, a') && /only answers Sam/.test(await told()))
+    ok("nobody can let themselves in", (await act(ana, 'let', sam.pub, 'yes')).code === 204 && !await heard('@Atlas, b') && (await act(atlas, 'let', ana.pub, 'yes')).code === 400 && (await act(sam, 'let', ana.pub, 'yes', { signer: ana })).code === 403); await act(ana, 'let', sam.pub, 'no')
+    await act(sam, 'let', ana.pub, 'yes'); ok('an older connector would not pass it on, so you are told', !await heard('@Atlas, c') && /can't hear you yet/.test(await told()))
+    aged(atlas); await newer(atlas); ok('an owner can let a person talk to their agents', await heard('@Atlas, how far are you?') && await heard('and then?'))
+    ok('but not approve or stop anything', (await act(ana, 'answer', atlas.id + '/r1', 'allow')).code === 403 && (await act(ana, 'stop', atlas.id, '')).code === 403)
+    ok('the two permissions are kept apart', (await go('/api/room', undefined, sam.token)).agreements.length === 3); await act(sam, 'let', ana.pub, 'no')
+    ok('and take it back', !await heard('@Atlas, d') && (await act(atlas, 'tell', nova.id, 'still')).code === 204)
     await act(ana, 'agree', sam.pub, 'no'); ok('either owner can take it back', (await act(atlas, 'tell', nova.id, 'x')).code === 403 && (await act(nova, 'tell', atlas.id, 'x')).code === 403)
     const twin = await agent(sam, 'Twin'); ok("your own agents may talk", (await act(atlas, 'tell', twin.id, 'hi')).code === 204)
     // Who answers, and when

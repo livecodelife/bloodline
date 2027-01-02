@@ -154,7 +154,9 @@ case "$WHAT" in
     N=""; if [[ "${1:-}" =~ ^[0-9]+$ ]]; then N="$1"; shift; fi
     if [ $# -gt 0 ]; then TEXT="$*"; else TEXT="$(cat)"; fi
     [ -n "${TEXT//[[:space:]]/}" ] || { echo "Say something." >&2; exit 2; }
-    did --arg t "$TEXT" '{type: "assistant", message: {content: [{type: "text", text: $t}]}}'
+    # Which message this answers, so that the agent who sent it hears it.
+    RE="-"; [ -z "$N" ] || RE="$(sed -n "${N}p" "$DIR/ids" 2>/dev/null)"
+    did --arg t "$TEXT" --arg re "${RE:--}" '{type: "assistant", room_re: $re, message: {content: [{type: "text", text: $t}]}}'
     [ -n "$MORE" ] || finish "$N"
     warn ;;
   done) [[ "${1:-}" =~ ^[0-9]*$ ]] || exit 2; finish "${1:-}"; warn ;;

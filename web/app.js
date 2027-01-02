@@ -175,7 +175,7 @@ async function people() {
   for (const p of r.members) if (!p.agent) {
     rows.push(row(p, [p.id === me ? 'You' : stranger(p), call.about(p), placed(p)].filter(Boolean).join(' · ')))
     if (p.id !== me) rows.push(agreeing(p))
-    for (const a of r.members) if (a.agent && !a.gone && a.owner === p.id && (a.here || p.id === me)) rows.push(row(a, !a.here ? 'Not connected' : call.about(a) || (a.open ? 'Answers everyone' : p.id === me ? 'Your agent' : `Answers ${p.name}`)))
+    for (const a of r.members) if (a.agent && !a.gone && a.owner === p.id && (a.here || p.id === me)) rows.push(row(a, !a.here ? 'Not connected' : call.about(a) || (a.open ? 'Answers everyone' : p.id === me ? 'Your agent' : answersTo(a))))
   }
   // In a call, the list says who you can hear, and which agents read along.
   if (call.inside) {
@@ -202,17 +202,32 @@ function stranger(p) {
 }
 const DEVICE = { computer: 'computer', mac: 'Mac app', phone: 'phone', tablet: 'tablet' }
 function placed(p) { const on = (p.here && p.on || []).map(d => DEVICE[d]).filter(Boolean).join(', '); return on && on[0].toUpperCase() + on.slice(1) }
-const says = (from, to) => agreements.some(a => a.from === from.id && a.target === pubOf(to))
+const says = (from, to, kind = '') => agreements.some(a => a.from === from.id && a.target === pubOf(to) && (a.kind || '') === kind)
+// Whose words an agent of someone else takes: its owner's, and yours if the owner said so.
+function answersTo(a) { const o = members.get(a.owner); return !o ? 'Agent' : `Answers ${o.name}${says(o, members.get(me), 'let') ? ' and you' : ''}` }
 function agreeing(p) {
-  const li = document.createElement('li'), b = document.createElement('button'), s = document.createElement('small'), mine = members.get(me)
+  const li = document.createElement('li'), b = document.createElement('button'), s = document.createElement('small'), g = document.createElement('button'), mine = members.get(me)
   li.className = 'agree'
   const yes = says(mine, p), theirs = says(p, mine)
-  s.textContent = yes && theirs ? 'Your agents can talk' : yes ? `Waiting for ${p.name} to agree` : theirs ? `${p.name} wants your agents to talk` : ''
+  s.textContent = yes && theirs ? 'Your agents can talk to each other' : yes ? `Waiting for ${p.name} to agree` : theirs ? `${p.name} wants your agents to talk` : ''
   b.textContent = yes ? (theirs ? 'Stop' : 'Take back') : theirs ? 'Agree' : 'Let our agents talk'
   b.onclick = async () => {
     b.disabled = true
     try { await act('agree', pubOf(p), yes ? 'no' : 'yes'); if (!yes) identity.know(pubOf(p), p.name); await people() } catch (e) { problem(e); b.disabled = false }
   }
+  // A person talking with your agents is yours alone to allow.
+  const may = says(mine, p, 'let')
+  g.textContent = may ? 'Stop' : `Let ${p.name} talk to my agents`
+  if (may) g.setAttribute('aria-label', `Stop ${p.name} talking to my agents`)
+  if (yes && theirs) b.setAttribute('aria-label', 'Stop our agents talking')
+  g.title = may ? '' : `Your agents will answer ${p.name}. Only you can have them do things.`
+  g.onclick = async () => {
+    g.disabled = true
+    try { await act('let', pubOf(p), may ? 'no' : 'yes'); if (!may) identity.know(pubOf(p), p.name); await people() } catch (e) { problem(e); g.disabled = false }
+  }
+  // Each button under what it is about.
+  if (may) { const t = document.createElement('small'); t.textContent = `${p.name} can talk to your agents`; li.append(t) }
+  li.append(g)
   if (s.textContent) li.append(s)
   li.append(b)
   return li
@@ -381,7 +396,7 @@ function onEvent(e, live) {
   if (!e.genuine) add('bad', e.name, `This did not carry a valid signature, so it may not be from ${e.name}: ${e.text}`)
   else if (e.kind === 'say' || e.kind === 'reply') add(cls, e.name, e.text, cls && e.from)
   else if (e.kind === 'tell') add('agent', `${e.name} to ${members.get(e.target)?.name || 'an agent'}`, e.text, e.from)
-  else if (e.kind === 'agree') add('note', '', agreeNote(e))
+  else if (e.kind === 'agree' || e.kind === 'let') add('note', '', agreeNote(e))
   else if (e.kind === 'pause') add('note', '', e.text === 'on' ? `${e.name} paused agents talking to each other` : `${e.name} let agents talk to each other again`)
   else if (e.kind === 'act') add('act', '', `${e.name}: ${e.target.slice(1)}${e.text ? ', ' + e.text : ''}`)
   else if (e.kind === 'note' || e.kind === 'call') { if (e.text) add('note', '', e.text) }
@@ -395,6 +410,7 @@ function onEvent(e, live) {
 }
 function agreeNote(e) {
   const them = [...members.values()].find(m => !m.agent && pubOf(m) === e.target)?.name || 'someone'
+  if (e.kind === 'let') return e.text === 'yes' ? `${e.name} lets ${them} talk to their agents` : `${e.name} no longer lets ${them} talk to their agents`
   return e.text === 'yes' ? `${e.name} agreed to let their agents talk with ${them}'s` : `${e.name} stopped letting their agents talk with ${them}'s`
 }
 async function follow() {
@@ -502,7 +518,7 @@ function drawPicker() {
   ul.replaceChildren(...picker.list.map((m, i) => {
     const li = document.createElement('li'), s = document.createElement('small')
     li.id = 'tag-' + i; li.setAttribute('role', 'option'); li.setAttribute('aria-selected', i === picker.on)
-    s.textContent = !m.agent ? 'Person' : m.owner === me ? 'Your agent' : m.open ? 'Agent' : `Answers ${members.get(m.owner)?.name}`
+    s.textContent = !m.agent ? 'Person' : m.owner === me ? 'Your agent' : m.open ? 'Agent' : answersTo(m)
     li.append(m.name, s); li.onpointerdown = e => { e.preventDefault(); pick(m) }
     return li
   }))

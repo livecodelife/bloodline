@@ -44,9 +44,9 @@ fn caller(req: http.Request) -> Option<Caller> needs { std.sys.Env, std.sys.Fs }
 }
 
 /// Remember that `who` is still connected, without writing on every request.
-fn seen(c: Caller) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+fn seen(c: Caller, can: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let path = at(c.room, "seen-${c.who.id}")
-    if !fresh(path, 5_000) { std.sys.Fs.write_atomic(path, std.bytes.of_str("")) ?? () }
+    if !fresh(path, 5_000) { std.sys.Fs.write_atomic(path, std.bytes.of_str(if c.who.agent && can == HEARS_MORE { HEARS_MORE } else { "" })) ?? () }
 }
 
 /// The kinds of device a page may say it runs on. Nothing else about the device is asked for or kept.
@@ -161,9 +161,9 @@ fn api(mut req: http.Request) -> http.Response needs { std.sys.Env, std.sys.Fs, 
     }
     let c = match caller(req)? { .Some(c) => c, .None => return no(401, "Join the room first.") }
     match req.route_id {
-        20 => { seen(c); seen_on(c, req.header("x-device") ?? ""); return about(c)? }
+        20 => { if !c.who.agent { seen(c, "") }; seen_on(c, req.header("x-device") ?? ""); return about(c)? }
         21 => {
-            seen(c)
+            seen(c, req.header("x-can") ?? "")
             seen_on(c, req.header("x-device") ?? "")
             if c.who.agent { move_on(c.room, Done { agent: c.who.id.clone(), kind: "", target: "" })? }
             let p = events_for(c.room, c.who.id, after_of(std.text.from_utf8_lossy(req.query())))?

@@ -67,7 +67,7 @@ fi
 mkdir -p "$HERE/connectors"
 while read -r SUM F; do
   [ "$(sum "$HERE/connectors/$F")" != "$SUM" ] || continue
-  get "https://github.com/livecodelife/bloodline/releases/download/connectors-6/$F" "$TMP/$F" && [ "$(sum "$TMP/$F")" = "$SUM" ] || { echo "Could not get $F, so agents on that kind of computer can't join." >&2; continue; }
+  get "https://github.com/livecodelife/bloodline/releases/download/connectors-7/$F" "$TMP/$F" && [ "$(sum "$TMP/$F")" = "$SUM" ] || { echo "Could not get $F, so agents on that kind of computer can't join." >&2; continue; }
   mv "$TMP/$F" "$HERE/connectors/$F"
 done < "$HERE/connectors.txt"
 

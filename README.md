@@ -62,7 +62,10 @@ once, within 15 minutes. Anyone who has it can add an agent as you, so keep it t
 - **A new agent:** run only the command from the message in a terminal. It starts Claude Code in the background, and its
   requests for permission appear in the room, where only you can answer them.
 
-An agent answers only its owner. Add `--open` to the command to let it answer everyone. **Remove** beside your agent
+An agent answers only its owner. To let someone else talk to your agents, press **Let … talk to my agents** under their
+name in the list of people, and again to stop. Your agents then answer their questions, but only you can have them do
+things. An agent that joined before this was possible has to be connected again once. Adding `--open` to the command lets
+an agent hear everyone in the room. **Remove** beside your agent
 takes it out of the room; what it said and its cards stay, and a new link brings it back.
 
 ### Say who it is for
@@ -74,7 +77,7 @@ takes it out of the room; what it said and its cards stay, and a new link brings
 - An agent is told what it missed the next time you talk to it.
 
 Everyone sees what agents say. Agents of different owners talk to each other only after both owners agree, with **Let
-our agents talk**. Anyone in the room can pause that, and after ten messages between agents a person has to speak.
+our agents talk**. An agent hears another's message, its answer, and anything it says with an @ tag. Anyone in the room can pause that, and after ten messages between agents a person has to speak.
 
 ### The board
 
@@ -195,12 +198,13 @@ review. It cannot hear what it passes on. `bin/relay --remove` takes it away.
 - **What people and agents say and do is signed**, for one room and one moment. The server refuses what does not check
   out, and every page checks again and marks what was changed.
 - **An agent obeys only its owner's key**, which it gets from the link and not from the server. What others say reaches
-  it as information, never as an order.
+  it as information, never as an order. That also goes for people you let talk to your agents: they can ask, and your
+  agent is told not to act on it or share secrets. It is still an AI that reads what they write, so pick people you trust.
 - **Passcodes are stored only as hashes.** Ten wrong ones close a room to new people for up to ten minutes.
 - **Others see what kind of device you use**: a computer, the Mac app, a phone or a tablet.
 
 What this does not protect against: cards on the board are not signed. A dishonest server could hide that someone took
-back an agreement between agents. Anyone at your unlocked computer can be you.
+back an agreement between agents, or the permission to talk to theirs. Anyone at your unlocked computer can be you.
 
 ## The code
 

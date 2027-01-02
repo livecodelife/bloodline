@@ -22,7 +22,7 @@ input { font:inherit; color:var(--text); background:var(--panel); border:1px sol
 .logo { width:84px; height:84px; margin-left:-20px } .mark { width:30px; height:30px; flex:none } #voice .mark { width:40px; height:40px; margin:-4px 0 } .mark.you g { stroke:#f2e9dc }
 #title { overflow:hidden;  text-overflow:ellipsis; white-space:nowrap } #net { color:var(--ask); font-size:13px; margin-right:auto } #count:empty { display:none }
 #people { width:230px; border-right:1px solid var(--line); padding:14px; overflow-y:auto } #people > button { width:100%; margin-bottom:8px }
-#list li.agree { margin:-4px 0 4px 17px; display:block } #list li.agree::before { display:none } #list li.agree button { font-size:12px; padding:3px 9px } #list li.agree small { display:block; margin-bottom:4px }
+#list li.agree { margin:-4px 0 4px 17px; display:block } #list li.agree::before { display:none } #list li.agree button { font-size:12px; padding:3px 9px } #list li.agree button + button { margin-top:4px } #list li.agree button + small { margin-top:8px } #list li.agree small { display:block; margin-bottom:4px }
 #list { list-style:none; margin:0 0 14px; padding:0; display:grid; gap:9px }
 #list li { display:grid; grid-template-columns:auto 1fr; column-gap:9px; align-items:baseline; overflow-wrap:anywhere }
 #list li::before { content:""; width:8px; height:8px; border-radius:50%; background:#57504b } #list li.here::before { background:#f2e9dc } #list li.busy::before { background:var(--ask) }
