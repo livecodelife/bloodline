@@ -166,6 +166,21 @@ async function main() {
     ok('a card goes up for everyone', !(await tool(atlas, 'put_card', { id: 'plan', title: 'Plan', kind: 'markdown', content: '- one' })).isError && (await go('/api/board', undefined, ana.token)).cards[0].by === 'Atlas')
     ok("another's agent can't change it", (await tool(nova, 'put_card', { id: 'plan', title: 'x', kind: 'markdown', content: 'x' })).isError && (await tool(nova, 'remove_card', { id: 'plan' })).isError)
     ok('a person can remove any card', (await go('/api/board/remove', { id: 'plan' }, ana.token)).code === 204 && (await go('/api/board', undefined, sam.token)).cards.length === 0)
+    // What people put on the board themselves
+    const put = (name, body, who = ana, page = '') => fetch(`${U}/api/board/file?name=${encodeURIComponent(name)}&page=${encodeURIComponent(page)}`, { method: 'PUT', body, headers: who ? { Authorization: 'Bearer ' + who.token } : {} }).then(r => r.status), cardsNow = async () => (await go('/api/board', undefined, sam.token)).cards
+    ok('a person can put up a file', await put("../Plan 'B' & co.pdf", '%PDF-1.4 hello there') === 204 && (await cardsNow()).some(c => c.kind === 'file' && c.hand && c.by === 'Ana' && /^file:[0-9a-f]{32}:20:\.\. Plan 'B' & co\.pdf$/.test(c.content)))
+    const pdf = (await cardsNow())[0], how = (await tool(nova, 'read_board', { id: pdf.id })).content[0].text, fileCmd = how.match(/curl -fsS -o (\S+) '[^/]+\/\/[^/]+(\/take\/[^']+)'/)
+    ok('an agent can get it, under a harmless name', fileCmd?.[1] === 'Plan__B____co.pdf' && await (await fetch(U + fileCmd[2])).text() === '%PDF-1.4 hello there')
+    ok('a page of HTML is only ever a file', await put('x.html', '<html><script>alert(1)</script></html>') === 204 && (await cardsNow()).at(-1).kind === 'file' && (await fetch(U + '/take/' + R + '/' + (await cardsNow()).at(-1).content.split(':')[1])).headers.get('content-disposition') === 'attachment')
+    ok('a picture shows as one', await put('dot.png', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')) === 204 && (await cardsNow()).at(-1).kind === 'image')
+    ok('not from outside, an agent, or an empty one', await put('a.txt', 'x', null) === 401 && await put('a.txt', 'x', atlas) === 403 && await put('a.txt', '') === 400 && await put('', 'x') === 400)
+    ok('nor one over 30 MB', await put('big.bin', Buffer.alloc(30_000_001, 1)) === 413)
+    ok('a person can write a note', (await go('/api/board/note', { id: '', title: 'Todo', content: '- milk', page: '' }, ana.token)).code === 204); const note = (await cardsNow()).at(-1)
+    ok('and only they can change it', (await go('/api/board/note', { id: note.id, title: 'Todo', content: '- tea' }, sam.token)).code === 403 && (await go('/api/board/note', { id: note.id, title: 'Todo', content: '- tea' }, ana.token)).code === 204 && (await cardsNow()).at(-1).content === '- tea')
+    await tool(atlas, 'put_card', { id: 'plan', title: 'Plan', kind: 'markdown', content: '- one' }); ok("nor an agent's card", (await go('/api/board/note', { id: 'plan', title: 'x', content: 'x' }, sam.token)).code === 403)
+    ok('anyone can rename a card', (await go('/api/board/name', { id: 'plan', title: 'Our plan' }, ana.token)).code === 204); const planned = async title => { await tool(atlas, 'put_card', { id: 'plan', title, kind: 'markdown', content: '- two' }); const c = (await cardsNow()).find(c => c.id === 'plan'); return c.title + c.content }
+    ok('and its agent does not undo that, unless it means another', await planned('Plan') === 'Our plan- two' && await planned('Plan') === 'Our plan- two' && await planned('Plan B') === 'Plan B- two')
+    for (const c of await cardsNow()) await go('/api/board/remove', { id: c.id }, ana.token); ok('a removed file is gone', (await fetch(U + fileCmd[2])).status === 404)
     const turn = (x, who = ana) => go('/api/board/page', { what: '', page: '', to: '', id: '', ...x }, who.token), pages = async () => (await go('/api/board', undefined, sam.token))
     const card = { id: 'draft', title: 'Draft', kind: 'markdown', content: 'x', page: 'Design' }
     ok('a card can make its page', (await tool(atlas, 'put_card', card)).content[0].text.includes('Design') && (await pages()).pages.join() === 'Board,Design')
@@ -183,7 +198,7 @@ async function main() {
     ok('outsiders and agents cannot bring one back', await bring(shown, zip) === 401 && await bring(shown, zip, atlas.token) === 403 && !(await look()).returned)
     ok('nor can something that is no design', await bring(shown, png, ana.token) === 415 && await bring(shown, Buffer.from('PK'), ana.token) === 415 && !(await look()).returned)
     ok('someone in the room can', await bring(shown, zip, ana.token) === 204); const edited = `${U}/take/${R}/${(await look()).returned}`
-    ok('and its agent gets that very file', (await tool(atlas, 'read_board', { id: 'look' })).content[0].text.includes(edited.slice(U.length)) && Buffer.from(await (await fetch(edited)).arrayBuffer()).equals(zip) && await get(`/take/${R}/${shown}`) === 404)
+    ok('and its agent gets that very file', (await tool(atlas, 'read_board', { id: 'look' })).content[0].text.includes(edited.slice(U.length)) && Buffer.from(await (await fetch(edited)).arrayBuffer()).equals(zip) && await get(`/take/${R}/${'0'.repeat(32)}`) === 404)
     await show(); ok('a new picture ends that, and the old one takes no more', (await look()).returned === '' && await get(edited.slice(U.length)) === 404 && await bring(shown, zip, ana.token) === 404)
     const room = (await tool(nova, 'read_room')).content[0].text; ok('agents can read the room', room.includes('Sam: what is left?') && !room.includes('rm x'))
     const again = await agent(sam, 'Atlas'); ok('an agent coming back keeps its place', again.id === atlas.id && (await go('/api/room', undefined, atlas.token)).code === 401)

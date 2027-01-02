@@ -192,6 +192,9 @@ fn api(mut req: http.Request) -> http.Response needs { std.sys.Env, std.sys.Fs, 
         34 => speak(c, req.json<Speak>()?)?
         35 => sound(req.param(0) ?? "")?
         26 => drop_card(c, req.json<Target>()?.id)?
+        46 => put_file(c, std.text.from_utf8_lossy(req.query()), req.body_bytes())?
+        47 => write_note(c, req.json<Note>()?)?
+        48 => rename_card(c, req.json<Note>()?)?
         29 => turn(c, req.json<PageChange>()?)?
         24 => rename_room(c, req.json<Named>()?.name)?
         25 => delete_room(c)?
@@ -225,6 +228,9 @@ layer Server: http.App needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.R
         b.add(.Get, "/identity.js", 23)?
         b.add(.Post, "/api/board/remove", 26)?
         b.add(.Post, "/api/board/page", 29)?
+        b.add(.Put, "/api/board/file", 46)?
+        b.add(.Post, "/api/board/note", 47)?
+        b.add(.Post, "/api/board/name", 48)?
         b.add(.Post, "/api/room/rename", 24)?
         b.add(.Post, "/api/room/delete", 25)?
         b.add(.Post, "/api/invite", 27)?
@@ -256,8 +262,8 @@ layer Server: http.App needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.R
 
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(answer) { return answer }
-        // Only a video that is expected may be this big.
-        if req.route_id != 19 && req.body_bytes().len() > 6_100_000 { return no(413, "That is too big.") }
+        // Only a video that is expected, or a file for the board, may be this big.
+        if req.route_id != 19 && req.route_id != 46 && req.body_bytes().len() > 6_100_000 { return no(413, "That is too big.") }
         match req.route_id {
             23 => return page("identity.js", "text/javascript; charset=utf-8", PAGE),
             1 | 5 | 8 => return page("index.html", "text/html; charset=utf-8", PAGE),

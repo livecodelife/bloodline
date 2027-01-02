@@ -95,7 +95,7 @@ test "pages are made, renamed and removed, and an agent asking again does not un
     let b = Board { cards: Vec.new(), pages: Vec.new() }
     settle_pages(mut b)
     let page = page_for(mut b, .None, "Launch")
-    b.cards.push(Card { id: "a", title: "A", kind: "markdown", content: "x", owner: "o", by: "b", page: page, asked: "Launch", design: "", returned: "", call: "" })
+    b.cards.push(Card { id: "a", title: "A", kind: "markdown", content: "x", owner: "o", by: "b", page: page, asked: "Launch", design: "", returned: "", call: "", called: "", hand: false })
     assert b.pages.len() == 2 && page_called(b, " launch ") == "Launch"
     assert change_pages(mut b, PageChange { what: "rename", page: "Launch", to: "June", id: "" }) == "" && b.cards[0].page == "June"
     assert page_for(mut b, .Some(b.cards[0].clone()), "Launch") == "June" && b.pages.len() == 2

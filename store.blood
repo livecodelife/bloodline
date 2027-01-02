@@ -47,9 +47,10 @@ struct Event {
     @std.Json(default) next: Vec<str>
 }
 
-/// `asked` is the page its agent last asked for.
+/// `asked` is the page its agent last asked for, and `called` the title it gave, if a person has changed that. `hand` is
+/// for what a person put up. A file's content is `file:ID:SIZE:NAME`.
 @derive(std.Json)
-struct Card { id: str, title: str, kind: str, content: str, owner: str, by: str, @std.Json(default) page: str, @std.Json(default) asked: str, @std.Json(default) design: str, @std.Json(default) returned: str, @std.Json(default) call: str }
+struct Card { id: str, title: str, kind: str, content: str, owner: str, by: str, @std.Json(default) page: str, @std.Json(default) asked: str, @std.Json(default) design: str, @std.Json(default) returned: str, @std.Json(default) call: str, @std.Json(default) called: str, @std.Json(default) hand: bool }
 
 @derive(std.Json)
 struct Board { cards: Vec<Card>, @std.Json(default) pages: Vec<str> }

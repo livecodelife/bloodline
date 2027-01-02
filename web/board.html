@@ -7,7 +7,9 @@
      `board.set` may also name voice calls, `calls: [{id, title, when, who, notes, on}]`, newest first: the page Calls then
      shows the notes of one call at a time, and `board.oncall(id)` says which. `board.onpages({what, page, to, id})` asks for a change to them (see pages.blood), `board.onpage(name)` says which
      one you look at, and `board.show(name)` goes to one. `board.lead(true)` says that
-     the board is the main view, which has no button to hide it. Cards are untrusted: each runs in its own sandboxed frame with no network. -->
+     the board is the main view, which has no button to hide it. Where people can add to the board, set `board.hands` before
+     the cards: `{picks(), file(file, page), note({id, title, content, page}), name(id, title), fetch(card)}`, which give
+     promises, except for `picks`: whether files can be chosen. Cards are untrusted: each runs in its own sandboxed frame with no network. -->
 <html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; frame-src 'none'; form-action 'none'; base-uri 'none'">
 <style>
@@ -31,17 +33,23 @@
   iframe { display:block; width:100%; height:40px; border:0 }
   .card.wide { position:fixed; inset:0; z-index:2; margin:0; border:0; border-radius:0; display:flex; flex-direction:column; background:var(--bg) }
   .card.wide h2 { padding:10px 12px 10px 18px; font-size:15px; border-bottom:1px solid var(--line) } .card.wide iframe { flex:1; height:auto !important }
-  .card h2 > span:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1 } .card h2 button { flex:none } .told { color:#f2e9dc; font-weight:400; padding:0 6px }
+  .card h2 button { flex:none } .told { color:#f2e9dc; font-weight:400; padding:0 6px }
   .goto { flex-wrap:wrap; display:flex; align-items:center; gap:6px; margin:8px 10px 0; padding:8px 8px 8px 12px; border:1px solid var(--line); border-radius:8px; background:#262321; font-size:13px } .goto p { flex:1; min-width:0; margin:0 } .goto small { display:block; max-height:5.4em; overflow:auto; overflow-wrap:anywhere; color:var(--muted); font-size:12px } .goto .yes { color:#1a1512; background:#f2e9dc }
   #calls { display:flex; flex-wrap:wrap; align-items:center; gap:4px 14px; margin:0 0 12px; color:var(--muted) } #calls[hidden] { display:none } #calls select { max-width:100%; font:inherit; font-weight:600; color:var(--text); background:#262321; border:1px solid var(--line); border-radius:8px; padding:7px 10px; outline-color:#f2e9dc }
   #empty { color:var(--muted); padding:24px 8px; text-align:center }
+  .card h2 .name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap } .card h2 button.name { text-align:left; font-weight:600; color:var(--text); padding:4px 6px; margin-left:-6px } .card h2 form { flex:1; min-width:0; display:flex; gap:4px }
+  .card h2 input, #write input, #write textarea { width:100%; min-width:0; font:inherit; font-weight:400; color:var(--text); background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:5px 9px; outline-color:#f2e9dc }
+  .file { display:flex; align-items:center; gap:10px; padding:8px 14px 14px; color:var(--muted) } .file button, #write button, #empty button { color:var(--text); border:1px solid var(--line) }
+  #write { display:grid; gap:8px; margin:0 0 12px; padding:12px; background:var(--card); border:1px solid var(--line); border-radius:12px } #write[hidden] { display:none } #write textarea { min-height:150px; resize:vertical } #write div { display:flex; gap:6px; align-items:center } #write small { color:var(--muted); margin-left:auto } #write .yes { color:#1a1512; background:#f2e9dc }
+  #sending { color:var(--muted); margin:0 0 10px } #sending:empty { display:none } body.drop { outline:2px dashed #e9c9a8; outline-offset:-8px } body.drop iframe { pointer-events:none }
   @media (min-width:740px) {     /* as many columns as fit; each card takes as many small rows as it is high */
     body { padding:16px 20px; border-left:0 } #cards { display:grid; grid-template-columns:repeat(auto-fill, minmax(350px, 1fr)); grid-auto-rows:4px; column-gap:14px; align-items:start }
     .card { grid-row-end:span var(--rows, 30); min-width:0 }
   }
 </style></head><body>
 <header><div><div id="tabs" role="tablist" aria-label="Pages"></div><button id="add" aria-label="Add a page" title="Add a page">+</button><button id="hide" aria-label="Hide board" title="Hide board"><svg width="16" height="13" viewBox="0 0 16 13" fill="none" stroke="currentColor" stroke-width="1.4" style="vertical-align:-2px"><rect x=".7" y=".7" width="14.6" height="11.6" rx="2.4"/><path d="M10.2 1v11"/></svg></button></div><form id="tools" hidden></form></header>
-<div id="calls" hidden><select id="which" aria-label="Which call"></select><span id="of"></span></div><main id="cards"></main><p id="empty">Nothing here yet. Ask the agent to put something on the board.</p>
+<div id="calls" hidden><select id="which" aria-label="Which call"></select><span id="of"></span></div><form id="write" hidden><input id="called" maxlength="100" placeholder="Title" aria-label="Title"><textarea id="words" placeholder="Write a note" aria-label="Note"></textarea><div><button class="yes">Save</button><button type="button" id="never">Cancel</button><small>Markdown works</small></div></form>
+<p id="sending" role="status"></p><input type="file" id="pick" multiple hidden><main id="cards"></main><div id="empty"></div>
 <script>
 (() => {
   const POLICY = document.querySelector('meta[http-equiv]').content
@@ -115,7 +123,7 @@
   const NARROW = '<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" style="vertical-align:-1px"><path d="M12 5H8V1M8 5l4-4M1 8h4v4M5 8l-4 4"/></svg>'
   let calls = [], chosen = '', newest = ''
   let wide = null, last = 0, pages = [], page = '', going = '', known = false
-  const news = new Set(), $ = id => document.getElementById(id), NOTHING = $('empty').textContent
+  const news = new Set(), $ = id => document.getElementById(id), NOTHING = 'Nothing here yet. Ask an agent to put something on the board.'
   const heights = new ResizeObserver(all => { for (const { target: t } of all) if (!t.classList.contains('wide')) t.style.setProperty('--rows', Math.ceil((t.offsetHeight + 14) / 4)) })
   function widen(id) {
     if (wide === id) return
@@ -148,12 +156,69 @@
   }
   function callsRow(on) {
     const k = calls.find(k => k.id === chosen), now = JSON.stringify([calls, chosen])
-    $('calls').hidden = !on; $('empty').textContent = on ? 'No notes of this call yet.' : NOTHING
+    $('calls').hidden = !on; empty(on)
     if (!k || callsRow.now === now) return
     callsRow.now = now
     $('which').replaceChildren(...calls.map(k => new Option(`${k.title}, ${k.when}`, k.id))); $('which').value = chosen
     $('of').textContent = [k.who, k.notes && `${k.notes} ${/ and |, /.test(k.notes) ? 'take' : 'takes'} the notes`].filter(Boolean).join(' · ')
   }
+  function empty(call) {
+    const now = (call ? 1 : 0) + (board.hands ? 2 : 0); if (empty.now === now) return
+    empty.now = now; $('empty').textContent = call ? 'No notes of this call yet.' : board.hands ? 'Nothing here yet. Ask an agent to put something here, or add it yourself.' : NOTHING
+    if (call || !board.hands) return
+    const p = document.createElement('p'), b = (text, run) => { const x = document.createElement('button'); x.textContent = text; x.onclick = run; return x }
+    p.append(b('Write a note', () => write()), ' ', b('Upload files', () => pick())); $('empty').append(p)
+  }
+  // ---- what people add themselves ----
+  let writing = null
+  function write(c) {
+    if (!$('write').hidden && $('words').value.trim()) { $('words').focus(); return }      // not over what you are writing
+    writing = { id: c?.id || '', page }; $('called').value = c?.file || ''; $('words').value = c?.content || ''
+    $('write').hidden = false; tools(); widen(null); $('write').scrollIntoView({ block: 'nearest' }); $('words').focus()
+  }
+  function wrote() { $('write').hidden = true; $('words').value = $('called').value = ''; writing = null }
+  $('never').onclick = wrote
+  $('write').onsubmit = async e => {
+    e.preventDefault(); const content = $('words').value, yes = $('write').querySelector('.yes'); if (!content.trim() || yes.disabled) return
+    const title = $('called').value.trim() || content.trim().split('\n')[0].replace(/^[#>*\-\s]+/, '').slice(0, 60)
+    yes.disabled = true
+    try { await board.hands.note({ ...writing, title, content }); wrote() } catch (e) { say(e) } finally { yes.disabled = false }
+  }
+  $('words').onkeydown = e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) $('write').requestSubmit() }
+  let quiet; const say = e => { clearTimeout(quiet); $('sending').textContent = e.message || String(e) }
+  let queue = Promise.resolve()
+  function upload(files) {
+    const to = page, all = [...files]; if (!board.hands || !all.length) return
+    queue = queue.then(async () => {
+      const bad = []
+      for (const f of all) { say(`Sending ${f.name}…`); try { await board.hands.file(f, to) } catch (e) { bad.push(e.message || String(e)) } }
+      say(bad.join(' ')); if (bad.length) quiet = setTimeout(() => say(''), 15000)
+    })
+  }
+  const pick = () => { try { if (board.hands.picks()) $('pick').click() } catch (e) { say(e); quiet = setTimeout(() => say(''), 15000) } }
+  $('pick').onchange = () => { upload($('pick').files); $('pick').value = '' }
+  let over; const holds = e => board.hands && [...(e.dataTransfer?.types || [])].includes('Files')
+  addEventListener('dragover', e => { if (!holds(e)) return; e.preventDefault(); document.body.classList.add('drop'); clearTimeout(over); over = setTimeout(() => document.body.classList.remove('drop'), 300) })
+  addEventListener('drop', e => { if (!holds(e)) return; e.preventDefault(); document.body.classList.remove('drop'); upload(e.dataTransfer.files) })
+  function rename(s) {
+    if (!board.hands || s.h.querySelector('form')) return
+    const f = document.createElement('form'), i = document.createElement('input'), b = document.createElement('button'), done = () => { f.remove(); s.name.hidden = false }
+    i.maxLength = 100; i.value = s.card.file; i.setAttribute('aria-label', 'Name of the card'); b.textContent = 'Save'; f.append(i, b); s.name.hidden = true; s.h.prepend(f); i.focus(); i.select()
+    i.onkeydown = e => { if (e.key === 'Escape') { e.stopPropagation(); done() } }
+    f.onfocusout = e => { if (!f.contains(e.relatedTarget)) done() }
+    f.onsubmit = e => { e.preventDefault(); const to = i.value.trim(); done(); if (to && to !== s.card.file) board.hands.name(s.card.id, to).catch(say) }
+  }
+  const size = n => n < 1000 ? `${n} bytes` : n < 1e6 ? `${Math.round(n / 1000)} KB` : `${(n / 1e6).toFixed(1)} MB`
+  function file(s) {
+    const [, n, name] = s.card.content.match(/^file:[0-9a-f]{32}:(\d+):([^]*)$/) || [], p = document.createElement('span'), b = document.createElement('button')
+    p.textContent = [(name?.match(/\.(\w{1,8})$/)?.[1] || 'file').toUpperCase(), n && size(+n)].filter(Boolean).join(' · '); b.textContent = 'Download'
+    b.onclick = async () => {
+      if (!board.onsave() || b.disabled) return
+      b.disabled = true; try { down(URL.createObjectURL(await board.hands.fetch(s.card)), name) } catch (e) { say(e) } finally { b.disabled = false }
+    }
+    s.f.replaceChildren(p, b)
+  }
+  function down(url, name) { const a = document.createElement('a'); a.href = url; a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000) }
   const change = (what, more) => board.onpages({ what, page, to: '', id: '', ...more })
   // The row under the tabs: what you can do with this page, or a box for a name.
   function tools(kind) {
@@ -164,7 +229,8 @@
       return b
     }
     row.hidden = !kind; row.replaceChildren()
-    if (kind === 'menu') {
+    if (kind === 'new') row.append(button('Write a note', () => write()), button('Upload files', () => { tools(); pick() }), button('New page', () => tools('add')))
+    else if (kind === 'menu') {
       row.append(button('Rename', () => tools('rename')))
       if (here) row.append(button('Clear', () => { tools(); change('clear') }, `Remove ${here} ${cards}?`))
       if (pages.length > 1) row.append(button('Delete page', () => { tools(); change('remove') }, here ? `Delete it with ${here} ${cards}?` : ''))
@@ -198,6 +264,7 @@
     set({cards, pages: names, calls: all}) {
       calls = all || []
       if (calls.length && (calls[0].id !== newest || !calls.some(k => k.id === chosen))) chosen = newest = calls[0].id
+      if (board.hands) { $('add').title = 'Add to the board'; $('add').setAttribute('aria-label', 'Add to the board') }
       const before = pages, was = pages.indexOf(page)
       pages = names?.length ? names : ['Board']; if (!names) known = false
       cards = cards.map(c => ({ ...c, page: pages.includes(c.page) ? c.page : pages[0] }))
@@ -208,18 +275,20 @@
       const want = new Set(cards.map(c => c.id))
       for (const [id, s] of shown) if (!want.has(id)) { if (wide === id) widen(null); s.el.remove(); shown.delete(id) }
       cards.forEach((c, i) => {
-        let s = shown.get(c.id); const now = JSON.stringify([c.kind, c.content]), film = c.kind === 'video'
-        if (s && s.film !== film) { s.el.remove(); shown.delete(c.id); if (wide === c.id) widen(null); s = null }
+        let s = shown.get(c.id); const now = JSON.stringify([c.kind, c.content]), film = c.kind === 'video', made = film ? 'video' : c.kind === 'file' ? 'div' : 'iframe'
+        if (s && s.made !== made) { s.el.remove(); shown.delete(c.id); if (wide === c.id) widen(null); s = null }
         if (!s) {
           const el = document.createElement('section'); el.className = 'card'
-          const h = document.createElement('h2'), name = document.createElement('span'), w = document.createElement('button'), x = document.createElement('button'), m = document.createElement('select'), f = document.createElement(film ? 'video' : 'iframe'), d = document.createElement('button'), g = document.createElement('button')
+          const h = document.createElement('h2'), name = document.createElement(board.hands ? 'button' : 'span'), w = document.createElement('button'), x = document.createElement('button'), m = document.createElement('select'), f = document.createElement(made), d = document.createElement('button'), g = document.createElement('button')
           w.innerHTML = WIDE; w.className = 'widen'; w.title = 'Fill the window'; w.setAttribute('aria-label', w.title); w.onclick = () => widen(wide === c.id ? null : c.id)
+          name.className = 'name'; if (board.hands) { name.title = 'Rename'; name.onclick = () => rename(s) }
+          if (made === 'div') { f.className = 'file'; w.hidden = true }
           x.textContent = '×'; x.onclick = () => board.onremove(c.id)
           m.onchange = () => { const to = m.value; m.selectedIndex = 0; change('move', { page: '', to, id: c.id }) }
-          if (film) { f.controls = f.playsInline = true; f.preload = 'metadata'; f.hidden = true } else f.setAttribute('sandbox', 'allow-scripts')
-          d.textContent = 'Edit'; d.className = 'edit'; d.title = 'Edit this design in Bleed'; d.onclick = () => edit(s)
+          if (film) { f.controls = f.playsInline = true; f.preload = 'metadata'; f.hidden = true } else if (made === 'iframe') f.setAttribute('sandbox', 'allow-scripts')
+          d.textContent = 'Edit'; d.className = 'edit'; d.onclick = () => s.card.mine ? write(s.card) : edit(s)
           g.innerHTML = DOWN; g.className = 'save'; g.title = film ? 'Download this video' : 'Download this picture'; g.onclick = () => save(s)
-          h.append(name, d, m, g, w, x); el.append(h, f); s = {el, name, w, x, f, h, m, d, g, film}; shown.set(c.id, s); heights.observe(el)
+          h.append(name, d, m, g, w, x); el.append(h, f); s = {el, name, w, x, f, h, m, d, g, film, made}; shown.set(c.id, s); heights.observe(el)
         }
         if (known && c.page !== page && s.now !== now && !((c.kind === 'image' || film) && s.card?.content === '')) news.add(c.page)
         const places = JSON.stringify([pages, c.page])
@@ -227,11 +296,11 @@
           s.places = places; s.m.hidden = pages.length < 2; s.m.title = 'Move to another page'
           s.m.replaceChildren(...['Move', ...pages.filter(p => p !== c.page)].map((p, i) => { const o = new Option(p, p); if (!i) o.disabled = o.hidden = o.selected = true; return o }))
         }
-        s.card = c; s.g.hidden = !kindOf(c); s.g.setAttribute('aria-label', `Download ${c.title}`); s.d.hidden = !/^https:\/\/bleed\.build\/app#s=[\w-]+$/.test(c.design || ''); if (s.d.hidden) s.el.querySelector('.goto[data-edit]')?.remove(); s.m.setAttribute('aria-label', `Move ${c.title}`); s.name.textContent = c.title; s.x.setAttribute('aria-label', `Remove ${c.title}`); s.f.title = c.title
+        s.card = c; s.g.hidden = !kindOf(c); s.g.setAttribute('aria-label', `Download ${c.title}`); s.d.hidden = !/^https:\/\/bleed\.build\/app#s=[\w-]+$/.test(c.design || ''); s.d.title = c.mine ? 'Edit this note' : 'Edit this design in Bleed'; if (s.d.hidden) s.el.querySelector('.goto[data-edit]')?.remove(); if (c.mine) s.d.hidden = false; s.m.setAttribute('aria-label', `Move ${c.title}`); s.name.textContent = c.title; s.x.setAttribute('aria-label', `Remove ${c.title}`); s.f.title = c.title
         if (box.children[i] !== s.el) box.insertBefore(s.el, box.children[i] || null)
         if (s.now !== now) {                                          // cards that did not change keep running
           s.now = now
-          if (film) reel(s, c.content); else fill(s)
+          if (film) reel(s, c.content); else if (made === 'div') file(s); else fill(s)
         }
       })
       for (const n of news) if (!pages.includes(n)) news.delete(n)
@@ -269,7 +338,7 @@
   }
   $('which').onchange = () => { chosen = $('which').value; paint(); board.oncall(chosen) }
   document.getElementById('hide').onclick = () => board.onhide()
-  $('add').onclick = () => tools('add')
+  $('add').onclick = () => board.hands ? tools($('tools').hidden ? 'new' : '') : tools('add')
   addEventListener('message', e => {
     for (const s of shown.values()) {
       if (s.f.contentWindow !== e.source) continue
@@ -280,7 +349,7 @@
       if (typeof e.data?.open === 'string') goTo(s, e.data.open)
     }
   })
-  addEventListener('keydown', e => { if (e.key === 'Escape') { widen(null); tools() } })
+  addEventListener('keydown', e => { if (e.key === 'Escape') { widen(null); tools(); if (!$('words').value.trim()) wrote() } })
   // Chrome sometimes takes a new card for one that is out of sight and never lays it out, so it says it has no
   // height. Hiding it for a moment makes Chrome look again. What the card is running carries on.
   function wake(s) {

@@ -324,10 +324,16 @@ function draw() {
   if (!b.began) { b.began = true; b.show(localStorage.getItem('page:' + ROOM) || '') }
   b.onwide = on => board.classList.toggle('wide', on)
   b.onsend = clicked
+  b.hands = { picks: () => { if (!mac || window.bloodlinePicks) return true; throw new Error('This version of the Mac app cannot open files. Drop them on the board, or use your browser.') }, file: putFile, note: n => api('board/note', n), name: (id, title) => api('board/name', { id, title }), fetch: async c => new Blob([await (await api('picture/' + c.content.split(':')[1])).blob()], { type: 'application/octet-stream' }) }
   b.onreturn = broughtBack
   b.oncall = id => call.show(id)
   b.onsave = () => { if (!mac || window.bloodlineSaves) return true; problem(new Error('This version of the Mac app cannot save files yet. Quit Bloodline and open it again, or use your browser.')); return false }
-  b.set({ cards: cards.map(c => ({ ...c, title: `${c.title} · ${c.by}`, file: c.title, type: c.content.split(':')[2], content: c.kind === 'image' ? picture(c.content) : c.kind === 'video' ? film(c) : c.content })), pages, calls: call.past })
+  b.set({ cards: cards.map(c => ({ ...c, title: `${c.title} · ${c.by}`, file: c.title, mine: c.hand && c.kind === 'markdown' && c.owner === me, type: c.content.split(':')[2], content: c.kind === 'image' ? picture(c.content) : c.kind === 'video' ? film(c) : c.content })), pages, calls: call.past })
+}
+async function putFile(file, page) {
+  if (file.size > 3e7) throw new Error(`${file.name} is over 30 MB, which is the most.`)
+  let r; try { r = await fetch(`/api/board/file?name=${encodeURIComponent(file.name)}&page=${encodeURIComponent(page)}`, { method: 'PUT', body: file, headers: { Authorization: 'Bearer ' + token } }) } catch { throw new Error(`${file.name} did not arrive. Try again.`) }
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `${file.name} did not arrive.`)
 }
 // A card's words were written by an agent, so what it sends says that it was a click. Your own agent hears it at
 // once. From someone else's card it only goes in the box, for you to read and send.

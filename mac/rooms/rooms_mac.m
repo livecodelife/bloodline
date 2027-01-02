@@ -34,7 +34,7 @@
     WKWebViewConfiguration *c = [[WKWebViewConfiguration new] autorelease];
     c.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;      // replies are spoken as they come
     [c.userContentController addScriptMessageHandlerWithReply:self contentWorld:WKContentWorld.pageWorld name:@"bloodline"];
-    [c.userContentController addUserScript:[[[WKUserScript alloc] initWithSource:@"window.bloodlineSaves = true" injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES] autorelease]];
+    [c.userContentController addUserScript:[[[WKUserScript alloc] initWithSource:@"window.bloodlineSaves = window.bloodlinePicks = true" injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES] autorelease]];
     NSRect r = NSMakeRect(0, 0, 1240, 800);
     self.web = [[[VCRoomsWeb alloc] initWithFrame:r configuration:c] autorelease];
     self.web.navigationDelegate = self;
@@ -105,6 +105,12 @@
     a.messageText = @"Could not save the file";
     a.informativeText = e.localizedDescription ?: @"";
     [a beginSheetModalForWindow:self.window completionHandler:nil];
+}
+// Upload files, on the board.
+- (void)webView:(WKWebView *)w runOpenPanelWithParameters:(WKOpenPanelParameters *)o initiatedByFrame:(WKFrameInfo *)f completionHandler:(void (^)(NSArray<NSURL *> *))done {
+    NSOpenPanel *p = [NSOpenPanel openPanel];
+    p.canChooseFiles = YES; p.canChooseDirectories = NO; p.allowsMultipleSelection = o.allowsMultipleSelection;
+    [p beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse r) { done(r == NSModalResponseOK ? p.URLs : nil); }];
 }
 - (void)webView:(WKWebView *)w requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)o initiatedByFrame:(WKFrameInfo *)f type:(WKMediaCaptureType)t decisionHandler:(void (^)(WKPermissionDecision))decide {
     BOOL ok = f.isMainFrame && t == WKMediaCaptureTypeMicrophone && [o.protocol isEqual:self.home.scheme] && [o.host isEqual:self.home.host];
